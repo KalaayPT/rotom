@@ -57,7 +57,17 @@ fn param_semantics(
     family.map(ParamSemantics::Family)
 }
 
-/// Format an argument, keeping `val` and `value` parameters numeric.
+/// First variable ID. The engine reads any lower value as a literal, never as a
+/// variable (`FieldSystem_GetVarPointer` in pokeplatinum, `GetVarPointer` in
+/// pokeheartgold).
+const VARS_START: i32 = 0x4000;
+
+/// Format one argument as Rotoscript source text.
+///
+/// `param_name` picks the constant family used to name the value; `val` and
+/// `value` parameters stay numeric. Values below [`VARS_START`] are never named
+/// as variables. Unnamed values print in decimal, or in hex from
+/// [`VARS_START`] up. Returns the formatted text.
 fn format_arg(
     arg: &Arg,
     param_name: Option<&str>,
@@ -71,24 +81,28 @@ fn format_arg(
             {
                 return cond.as_str().to_string();
             }
+            let in_var_range = *v >= VARS_START;
             match param_name.and_then(|name| param_semantics(name, game_family)) {
                 Some(ParamSemantics::Literal) => {}
                 semantics => {
                     if let Some(ParamSemantics::Family(family)) = semantics
+                        && (family != uxie::ConstantFamily::Variable || in_var_range)
                         && let Some(constants) = constants
                         && let Some(resolved) =
                             constants.resolve_value_to_name(i64::from(*v), family)
                     {
                         return resolved;
                     }
-                    if let Some(resolved) = constants.and_then(|c| {
-                        c.resolve_value_to_name(i64::from(*v), uxie::ConstantFamily::Variable)
-                    }) {
+                    if in_var_range
+                        && let Some(resolved) = constants.and_then(|c| {
+                            c.resolve_value_to_name(i64::from(*v), uxie::ConstantFamily::Variable)
+                        })
+                    {
                         return resolved;
                     }
                 }
             }
-            if *v >= 0x4000 {
+            if in_var_range {
                 return format!("0x{:X}", v);
             }
             v.to_string()
@@ -719,6 +733,35 @@ mod tests {
                 ),
                 "VAR_SPECIAL_x8005",
             );
+        }
+    }
+
+    /// Values below `VARS_START` are literals to the engine, so they never print
+    /// as variable names, even when a constant in the variable family has that value.
+    #[test]
+    fn test_values_below_vars_start_never_format_as_variables() {
+        let mut symbols = uxie::SymbolTable::new();
+        // HGSS's command database lists this flag base; its `MAPTEMP_` prefix
+        // puts it in the variable family.
+        symbols.insert_define("MAPTEMP_FLAG_BASE".to_string(), 1);
+        symbols.insert_define("VAR_TEMP_x4000".to_string(), 0x4000);
+        let mut constants = ConstantDb::new();
+        constants.load_decomp_symbols(".", symbols);
+
+        // `duration` (FadeScreen) has no family; `var_or_addend` (AddVar) is a variable family.
+        for name in [Some("duration"), Some("var_or_addend"), None] {
+            for (value, expected) in [(1, "1"), (0x4000, "VAR_TEMP_x4000")] {
+                assert_eq!(
+                    format_arg(
+                        &Arg::Value(value),
+                        name,
+                        Some(&constants),
+                        Some(crate::database::GameFamily::HGSS),
+                    ),
+                    expected,
+                    "{name:?}",
+                );
+            }
         }
     }
 
