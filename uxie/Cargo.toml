@@ -1,0 +1,37 @@
+[package]
+name = "uxie"
+version = "0.9.8"
+edition = "2024"
+description = "Data fetching library for Pokemon Gen 4 romhacking - map headers, C parsing, and more"
+license = "MIT"
+repository = "https://github.com/KalaayPT/rotom"
+publish = false
+readme = "README.md"
+
+[lib]
+name = "uxie"
+path = "src/lib.rs"
+
+[dependencies]
+bitcode = "0.6"
+binrw = "0.15.2"
+byteorder = "1.5"
+serde = { version = "1.0", features = ["derive"] }
+chatot = "0.8.1"
+serde_json = "1.0"
+serde_yaml = "0.9"
+thiserror = "2.0"
+regex = "1.11"
+quick-xml = { version = "0.37", features = ["serialize"] }
+deunicode = "1.6"
+rustc-hash = "2.1.0"
+dashmap = "6.1.0"
+rayon = "1.10.0"
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
+
+[dev-dependencies]
+tempfile = "3.14"
+proptest = "1.6"
+
+[lints]
+workspace = true

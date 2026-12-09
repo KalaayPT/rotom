@@ -9,7 +9,7 @@ The To-Do list in the README can be used as inspiration for what to work on.
 - `rotom` is the compiler, decompiler, CLI, project tooling, and LSP server.
 - `rotom-lsp/` within the rotom repo contains editor-facing LSP features such as diagnostics,
   completion, hover, go-to-definition, inlay hints, and code lenses.
-- [`uxie`](https://github.com/KalaayPT/uxie) handles Gen 4 project/workspace data. If the logic belongs to ROM or
+- `uxie/` within the rotom repo handles Gen 4 project/workspace data. If the logic belongs to ROM or
   workspace data access, it probably belongs there instead of rotom.
 - [`tree-sitter-rotom`](https://github.com/KalaayPT/tree-sitter-rotom) owns the grammar and highlighting queries used by editors.
 - Editor extensions for VS Code, Zed, and Neovim are thin wrappers around the LSP server and can be found in [`rotom-extensions`](https://github.com/KalaayPT/rotom-extensions).
@@ -30,6 +30,7 @@ Test your changes before sending them.
 ```bash
 cargo test -p rotom
 cargo test -p rotom-lsp
+cargo test -p uxie
 cargo clippy --workspace --all-targets
 ```
 
@@ -66,6 +67,7 @@ If you skip them, say so in your PR and list the commands you did run.
 
 - Explain what changed and why.
 - List the tests you ran.
-- Mention any related changes needed in `uxie`, `tree-sitter-rotom`, or editor
+- Mention any related changes needed in `tree-sitter-rotom` or editor
   extension repos.
+- Update the docs in the same PR when behavior changes.
 - Avoid unrelated cleanup in the same PR.

@@ -19,3 +19,8 @@ version_group = "rotom"
 # `rotom` owns the shared version tag and GitHub release.
 git_tag_enable = false
 git_release_enable = false
+
+# uxie is rotom's internal data crate; it has no version or release of its own.
+[[package]]
+name = "uxie"
+release = false

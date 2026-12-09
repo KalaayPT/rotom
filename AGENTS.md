@@ -89,6 +89,13 @@ The test: Every changed line should trace directly to the user's request.
 - Always document inputs and outputs of a function, and any side effects.
 - Otherwise, adhere to Rust RFC 1574
 
+## 10. Only Write Tests That Catch Real Breakage
+
+**Only write a test if it would actually fail when the code is broken in a way that matters. Everything else is slop.**
+
+- Strongly prefer end-to-end tests, and use them to show that complex features work. An E2E test should end by producing a verifiable, repeatable artifact, like the SHA-256 manifests in `tests/known_hashes/` that the lifecycle tests compare against.
+- If you must test a part in isolation, first write down every way it could fail, then write the code.
+
 ---
 
 **These guidelines are working if:** fewer unnecessary changes in diffs, fewer rewrites due to overcomplication, clarifying questions come before implementation rather than after mistakes, and touched Rust code is checked with Clippy without dumping unrelated cleanups into the same change.

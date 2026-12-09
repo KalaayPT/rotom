@@ -107,6 +107,24 @@ enum Commands {
         #[arg(long)]
         non_interactive: bool,
     },
+
+    /// Decode binary text archives into chatot JSON files
+    TextDecode {
+        /// Directory containing binary text archives
+        binary_dir: PathBuf,
+
+        /// Directory to write decoded .json files
+        output_dir: PathBuf,
+    },
+
+    /// Encode chatot JSON files into binary text archives
+    TextEncode {
+        /// Directory containing .json text sources
+        source_dir: PathBuf,
+
+        /// Directory to write encoded binary archives
+        output_dir: PathBuf,
+    },
 }
 
 fn main() {
@@ -152,6 +170,34 @@ fn main() {
             dry_run,
             non_interactive,
         } => handle_convert_command(root.as_deref(), *dry_run, *non_interactive),
+        Commands::TextDecode {
+            binary_dir,
+            output_dir,
+        } => {
+            if let Err(error) = uxie::decode_text_archives(binary_dir, output_dir) {
+                eprintln!("Text decode failed: {error}");
+                std::process::exit(1);
+            }
+            println!(
+                "Decoded text archives from {} to {}",
+                binary_dir.display(),
+                output_dir.display()
+            );
+        }
+        Commands::TextEncode {
+            source_dir,
+            output_dir,
+        } => {
+            if let Err(error) = uxie::encode_text_archives(source_dir, output_dir) {
+                eprintln!("Text encode failed: {error}");
+                std::process::exit(1);
+            }
+            println!(
+                "Encoded text archives from {} to {}",
+                source_dir.display(),
+                output_dir.display()
+            );
+        }
     }
 }
 

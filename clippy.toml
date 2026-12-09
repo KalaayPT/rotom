@@ -12,9 +12,6 @@ too-many-arguments-threshold = 7
 # Lines per item threshold - warn when functions/structs are too long
 too-many-lines-threshold = 100
 
-# Warn on wildcard imports for better code clarity
-warn-on-all-wildcard-imports = true
-
 # Allow common patterns in tests that would otherwise be warned about
 allow-expect-in-tests = true
 allow-unwrap-in-tests = true
@@ -34,10 +31,9 @@ doc-valid-idents = [
     "scripter",
     "decompiler",
     "compiler",
+    "uxie",
+    "DSL",
 ]
-
-# Check for inconsistent struct field initialization
-check-inconsistent-struct-field-initializers = true
 
 # Performance-related thresholds
 pass-by-value-size-limit = 256

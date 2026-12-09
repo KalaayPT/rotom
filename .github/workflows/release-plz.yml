@@ -65,7 +65,7 @@ jobs:
         run: |
           NAME="rotom-${{ needs.release-plz-release.outputs.release_tag }}-linux-x86_64"
           mkdir "$NAME"
-          cp target/release/rotom target/release/rotom-lsp target/release/libnitroarc_ffi.so "$NAME/"
+          cp target/release/rotom target/release/rotom-lsp "$NAME/"
           tar -czf "${NAME}.tar.gz" "$NAME"
 
       - uses: softprops/action-gh-release@v2
@@ -110,8 +110,7 @@ jobs:
           $name = "rotom-${{ needs.release-plz-release.outputs.release_tag }}-windows-x86_64"
           New-Item -ItemType Directory $name
           Copy-Item "target/x86_64-pc-windows-gnu/release/rotom.exe",
-                    "target/x86_64-pc-windows-gnu/release/rotom-lsp.exe",
-                    "target/x86_64-pc-windows-gnu/release/nitroarc_ffi.dll" "$name/"
+                    "target/x86_64-pc-windows-gnu/release/rotom-lsp.exe" "$name/"
           Compress-Archive -Path "$name/*" -DestinationPath "${name}.zip"
 
       - uses: softprops/action-gh-release@v2

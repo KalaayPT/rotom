@@ -1,6 +1,44 @@
 [workspace]
-members = [".", "rotom-lsp"]
+members = [".", "rotom-lsp", "uxie"]
 resolver = "2"
+
+# Shared by rotom and uxie (`[lints] workspace = true`).
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+use_self = "allow"
+uninlined_format_args = "allow"
+option_if_let_else = "allow"
+missing_const_for_fn = "allow"
+
+# Binary parsing casts between integer types on purpose.
+cast_possible_truncation = "allow"
+cast_sign_loss = "allow"
+cast_lossless = "allow"
+cast_possible_wrap = "allow"
+unusual_byte_groupings = "allow"
+
+# Style lints that add noise without catching bugs.
+doc_markdown = "allow"
+similar_names = "allow"
+redundant_else = "allow"
+match_bool = "allow"
+items_after_statements = "allow"
+map_unwrap_or = "allow"
+collapsible_if = "allow"
+redundant_closure = "allow"
+redundant_closure_for_method_calls = "allow"
+or_fun_call = "allow"
+trivially_copy_pass_by_ref = "allow"
+needless_pass_by_value = "allow"
+cloned_instead_of_copied = "allow"
+match_same_arms = "allow"
+case_sensitive_file_extension_comparisons = "allow"
 
 [package]
 name = "rotom"
@@ -33,7 +71,7 @@ serde_json = { version = "1.0.145", features = ["preserve_order"] }
 minreq = { version = "3.0.0", features = ["https-rustls"] }
 snafu = "0.9"
 toml = "1"
-uxie = "0.9.8"
+uxie = { path = "uxie" }
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 zip = { version = "8.6.0", default-features = false, features = ["deflate"] }
 indicatif = { version = "0.18.4", features = ["rayon"] }
@@ -50,15 +88,5 @@ tempfile = "3.23.0"
 [features]
 lsp-types = ["dep:lsp-types"]
 
-[lints.clippy]
-pedantic = { level = "warn", priority = -1 }
-nursery = { level = "warn", priority = -1 }
-
-module_name_repetitions = "allow"
-must_use_candidate = "allow"
-missing_errors_doc = "allow"
-missing_panics_doc = "allow"
-use_self = "allow"
-uninlined_format_args = "allow"
-option_if_let_else = "allow"
-missing_const_for_fn = "allow"
+[lints]
+workspace = true

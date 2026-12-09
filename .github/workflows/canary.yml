@@ -53,7 +53,7 @@ jobs:
         run: |
           NAME="rotom-${CANARY_VERSION}-linux-x86_64"
           mkdir "$NAME"
-          cp target/release/rotom target/release/rotom-lsp target/release/libnitroarc_ffi.so "$NAME/"
+          cp target/release/rotom target/release/rotom-lsp "$NAME/"
           tar -czf rotom-canary-linux-x86_64.tar.gz "$NAME"
 
       - uses: actions/upload-artifact@v4
@@ -95,8 +95,7 @@ jobs:
           $name = "rotom-${env:CANARY_VERSION}-windows-x86_64"
           New-Item -ItemType Directory $name
           Copy-Item "target/x86_64-pc-windows-gnu/release/rotom.exe",
-                    "target/x86_64-pc-windows-gnu/release/rotom-lsp.exe",
-                    "target/x86_64-pc-windows-gnu/release/nitroarc_ffi.dll" "$name/"
+                    "target/x86_64-pc-windows-gnu/release/rotom-lsp.exe" "$name/"
           Compress-Archive -Path "$name/*" -DestinationPath "rotom-canary-windows-x86_64.zip"
 
       - uses: actions/upload-artifact@v4

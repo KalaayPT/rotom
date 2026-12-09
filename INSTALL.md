@@ -23,7 +23,6 @@ Download a release zip, extract it, and put the extracted folder on your
 | ---- | ------- |
 | `rotom` / `rotom.exe` | Compiler CLI |
 | `rotom-lsp` / `rotom-lsp.exe` | Language server |
-| `libnitroarc_ffi.so` / `nitroarc_ffi.dll` | Native library used by uxie |
 
 Verify the CLI is available:
 
@@ -35,7 +34,8 @@ rotom --version
 
 ### DSPRE Projects
 
-Run this in the project root:
+Open DSPRE's Script Editor and Text Editor once. They create `unpacked/scripts`
+and `expanded/textArchives`, which rotom reads. Then run this in the project root:
 
 ```bash
 rotom init
@@ -138,7 +138,7 @@ Then add this at the end of the `all` target:
 +	@echo "Initializing rotom and decompiling scripts..."
 +	rotom init --non-interactive || true
 +	rotom decompile || true
-+	uxie text-decode $(BUILD)/text .rotom/text/ || true
++	rotom text-decode $(BUILD)/text .rotom/text/ || true
 +endif
 ```
 
@@ -182,7 +182,7 @@ Replace the `$(MSGDATA_NARC)` rule:
 +.PHONY: $(MSGDATA_NARC)
 +$(MSGDATA_NARC):
 +	$(NARCHIVE) extract $(MSGDATA_TARGET) -o $(MSGDATA_DIR) -nf
-+	uxie text-encode .rotom/text/ $(MSGDATA_DIR)
++	rotom text-encode .rotom/text/ $(MSGDATA_DIR)
 +	$(NARCHIVE) create $@ $(MSGDATA_DIR) -nf
 +else
 +# Original hg-engine text mode.
