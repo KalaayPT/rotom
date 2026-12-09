@@ -67,7 +67,7 @@ pub trait DataProvider: Send + Sync {
 /// let provider = Arm9Provider::new(
 ///     "path/to/arm9.bin",
 ///     0xE601C,  // Platinum table offset
-///     559,      // Number of map headers
+///     593,      // Number of map headers
 ///     GameFamily::Platinum,
 /// );
 ///
@@ -113,7 +113,7 @@ impl Arm9Provider {
     ///
     /// Convenience constructor with hardcoded offsets for Platinum US.
     pub fn platinum_us(arm9_path: impl AsRef<Path>) -> Self {
-        Self::new(arm9_path, 0xE601C, 559, GameFamily::Platinum)
+        Self::new(arm9_path, 0xE601C, 593, GameFamily::Platinum)
     }
 
     /// Reads this provider's ARM9 table and returns the map headers, or an error with the file path.
@@ -583,7 +583,7 @@ mod tests {
     #[test]
     fn test_platinum_us_constructor() {
         let provider = Arm9Provider::platinum_us("/some/path/arm9.bin");
-        assert_eq!(provider.header_count, 559);
+        assert_eq!(provider.header_count, 593);
         assert_eq!(provider.header_table_offset, 0xE601C);
     }
 
@@ -1194,14 +1194,14 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "fails: uxie reads 559 Platinum map headers, the game has 593"]
+    #[ignore = "needs a built pokeplatinum for area_data names, and waiting on an upstream pokeplatinum fix to its map header music names"]
     fn integration_platinum_provider_alignment_real_fixtures() {
         assert_provider_alignment_real_fixtures(
             "dspre/pt_DSPRE_contents",
             "decomp/pokeplatinum",
             GameFamily::Platinum,
             0xE601C,
-            559,
+            593,
             &[0, 3, 67, 150],
             "provider alignment integration test (Platinum)",
         );

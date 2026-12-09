@@ -182,7 +182,7 @@ mod tests {
         symbols.load_headers_from_dir(&include_path).unwrap();
 
         let arm9_path = dspre_path.join("arm9.bin");
-        let provider = Arm9Provider::new(&arm9_path, 0xE601C, 559, GameFamily::Platinum);
+        let provider = Arm9Provider::new(&arm9_path, 0xE601C, 593, GameFamily::Platinum);
 
         let bin_header = provider.get_map_header(3).unwrap();
         let json_header = MapHeaderJson::from_binary(&bin_header, &symbols);

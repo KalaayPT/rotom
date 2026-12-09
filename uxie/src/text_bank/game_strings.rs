@@ -455,7 +455,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "fails: picks the placeholder species name '-----', which has no reverse lookup"]
     fn integration_load_from_dspre_platinum_real_fixture() {
         let Some(project_path) = crate::test_env::fixture_path(
             "dspre/pt_DSPRE_contents",
@@ -477,7 +476,11 @@ mod tests {
             "expected non-empty species names for Platinum DSPRE fixture"
         );
 
-        let first_non_empty_species = gs.species.iter().position(|name| !name.trim().is_empty());
+        // Placeholders like `-----` normalize to an empty key and have no reverse lookup.
+        let first_non_empty_species = gs
+            .species
+            .iter()
+            .position(|name| !normalize_name(name).is_empty());
         let Some(idx) = first_non_empty_species else {
             panic!("expected at least one non-empty species name");
         };
@@ -491,7 +494,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "fails: picks the placeholder species name '-----', which has no reverse lookup"]
     fn integration_load_from_dspre_hgss_real_fixture() {
         let Some(project_path) = crate::test_env::fixture_path(
             "dspre/hg_DSPRE_contents",
@@ -513,7 +515,11 @@ mod tests {
             "expected non-empty species names for HGSS DSPRE fixture"
         );
 
-        let first_non_empty_species = gs.species.iter().position(|name| !name.trim().is_empty());
+        // Placeholders like `-----` normalize to an empty key and have no reverse lookup.
+        let first_non_empty_species = gs
+            .species
+            .iter()
+            .position(|name| !normalize_name(name).is_empty());
         let Some(idx) = first_non_empty_species else {
             panic!("expected at least one non-empty species name");
         };

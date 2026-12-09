@@ -797,7 +797,8 @@ fn read_all_messages(
 
 /// Return the arm9 map-header table offset and header count for a DSPRE project.
 ///
-/// Per-language arm9 map-header table offsets.
+/// The offset depends on the game and language. The count is the size of the
+/// game's map header table: 559 for DP, 593 for Platinum and 540 for HGSS.
 fn map_header_table_offset(
     family: crate::game::GameFamily,
     language: crate::game::GameLanguage,
@@ -846,8 +847,9 @@ fn map_header_table_offset(
         },
     };
     let count = match family {
+        GameFamily::DP => 559,
+        GameFamily::Platinum => 593,
         GameFamily::HGSS => 540,
-        _ => 559,
     };
     (offset, count)
 }
@@ -3089,7 +3091,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "fails: uxie reads 559 Platinum map headers, the game has 593"]
+    #[ignore = "waiting on an upstream pokeplatinum fix to its map header music names"]
     fn integration_open_platinum_decomp_real_fixture() {
         let Some(root) = crate::test_env::fixture_path(
             "decomp/pokeplatinum",
@@ -3103,7 +3105,7 @@ mod tests {
         assert_eq!(ws.project_type, ProjectType::Decomp);
         assert_eq!(ws.game, Game::Platinum);
         assert_eq!(ws.family, GameFamily::Platinum);
-        assert_eq!(ws.provider.get_map_header_count().unwrap(), 559);
+        assert_eq!(ws.provider.get_map_header_count().unwrap(), 593);
 
         let scripts_order = root.join("res/field/scripts/scripts.order");
         if scripts_order.exists() {
