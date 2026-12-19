@@ -1355,7 +1355,7 @@ impl ConstantDb {
 }
 
 impl DatabaseV2 {
-    /// Load or download a cached platinum database for tests.
+    /// Load the pinned platinum database for tests.
     pub fn test_platinum() -> &'static Self {
         static DB: std::sync::OnceLock<DatabaseV2> = std::sync::OnceLock::new();
         DB.get_or_init(|| {
@@ -1363,83 +1363,25 @@ impl DatabaseV2 {
         })
     }
 
-    /// Path to the cached platinum database (downloads if necessary).
+    /// Path to the pinned platinum database.
     pub fn test_platinum_path() -> PathBuf {
         Self::test_db_root().join("platinum_v2.json")
     }
 
-    /// Load or download a cached HGSS database for tests.
+    /// Load the pinned HGSS database for tests.
     pub fn test_hgss() -> &'static Self {
         static DB: std::sync::OnceLock<DatabaseV2> = std::sync::OnceLock::new();
         DB.get_or_init(|| Self::load(Self::test_hgss_path()).expect("failed to load hgss test db"))
     }
 
-    /// Path to the cached HGSS database (downloads if necessary).
+    /// Path to the pinned HGSS database.
     pub fn test_hgss_path() -> PathBuf {
         Self::test_db_root().join("hgss_v2.json")
     }
 
-    /// Root directory containing all test databases.
+    /// The scrcmd-database submodule, which this build also embeds.
     pub fn test_db_root() -> PathBuf {
-        static ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-        ROOT.get_or_init(|| {
-            let cache = std::env::temp_dir().join("rotom_test_databases");
-            if !Self::cached_test_dbs_are_current(&cache) {
-                Self::extract_embedded_test_dbs(&cache);
-            }
-            cache
-        })
-        .clone()
-    }
-
-    /// Return `true` when the extracted cache exists and its `revision.txt`
-    /// matches the revision embedded in this build. A mismatch — or a missing
-    /// `revision.txt` on either side — means the embedded database has changed
-    /// since the last extraction, so the cache is stale and must be rebuilt.
-    fn cached_test_dbs_are_current(cache: &Path) -> bool {
-        let Some(embedded) = Self::embedded_db_revision() else {
-            return false;
-        };
-        match std::fs::read_to_string(cache.join("revision.txt")) {
-            Ok(cached) => cached.trim() == embedded.trim(),
-            Err(_) => false,
-        }
-    }
-
-    /// Read `revision.txt` from the embedded command-database zip, if present.
-    fn embedded_db_revision() -> Option<String> {
-        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(
-            crate::project::init::EMBEDDED_COMMAND_DATABASE_ZIP,
-        ))
-        .ok()?;
-        let entry = archive.by_name("revision.txt").ok()?;
-        std::io::read_to_string(entry).ok()
-    }
-
-    fn extract_embedded_test_dbs(cache: &Path) {
-        let _ = std::fs::remove_dir_all(cache);
-        std::fs::create_dir_all(cache).unwrap();
-
-        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(
-            crate::project::init::EMBEDDED_COMMAND_DATABASE_ZIP,
-        ))
-        .unwrap();
-        for i in 0..archive.len() {
-            let mut entry = archive.by_index(i).unwrap();
-            let Some(name) = entry.enclosed_name() else {
-                continue;
-            };
-            let out_path = cache.join(name);
-            if entry.is_dir() {
-                std::fs::create_dir_all(&out_path).unwrap();
-                continue;
-            }
-            if let Some(parent) = out_path.parent() {
-                std::fs::create_dir_all(parent).unwrap();
-            }
-            let mut out_file = std::fs::File::create(&out_path).unwrap();
-            std::io::copy(&mut entry, &mut out_file).unwrap();
-        }
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scrcmd-database")
     }
 }
 

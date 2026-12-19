@@ -4,7 +4,7 @@ Behavioral guidelines for agents working on this project.
 
 ## DSPRE Reference Data
 
-When working with DSPRE command databases, use the reference repository at [scrcmd-database](https://github.com/DS-Pokemon-Rom-Editor/scrcmd-database). Verify command names, IDs, parameter types, and parameter values against its legacy or v2 files before creating fixtures or making claims about the database.
+When working with DSPRE command databases, use the `scrcmd-database/` submodule, which pins the [scrcmd-database](https://github.com/DS-Pokemon-Rom-Editor/scrcmd-database) commit rotom builds and tests with. Verify command names, IDs, parameter types, and parameter values against its legacy or v2 files before creating fixtures or making claims about the database.
 
 ## Game Engine Reference Data
 

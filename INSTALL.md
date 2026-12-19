@@ -206,8 +206,15 @@ Tree-sitter grammar and highlighting live in
 
 ## Building From Source
 
-Install a recent stable Rust toolchain with [rustup](https://rustup.rs). Rotom uses
-Rust 2024, so Rust 1.85 or newer is required.
+Install a recent stable Rust toolchain with [rustup](https://rustup.rs). Rotom needs
+Rust 1.88 or newer.
+
+The build embeds the command database from the `scrcmd-database` submodule, so check
+it out first:
+
+```bash
+git submodule update --init
+```
 
 Install the CLI:
 

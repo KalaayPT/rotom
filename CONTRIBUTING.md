@@ -17,11 +17,12 @@ The To-Do list in the README can be used as inspiration for what to work on.
 ## Building
 
 ```bash
+git submodule update --init
 cargo build --workspace
 ```
 
-The build currently downloads the latest script-command database so it can embed
-a fallback copy. 
+The build embeds the script-command database from the `scrcmd-database` submodule as
+a fallback copy.
 
 ## Testing
 
@@ -45,11 +46,12 @@ tree-sitter test
 Fixtures live under `tests/fixtures/` and are **not** committed (the directory is
 gitignored). The test harness obtains them as follows:
 
-- **Decomp fixtures** (`pokeplatinum`, `pokeheartgold`) are cloned automatically at
-  pinned commits the first time you run the tests. This needs `git` and network
-  access on the first run; later runs reuse the local clones. Pins live in
-  `tests/common/fixture_pins.rs`.
-  - note: if these ever fail, it can be related to the db being more up to date than the pinned commit. try bumping the commit if that ever happens, and make sure to include this in your PR.
+- **Decomp fixtures** (`pokeplatinum`, `pokeheartgold`, `pokediamond`) are cloned
+  automatically at pinned commits the first time you run the tests. This needs `git`
+  and network access on the first run; later runs reuse the local clones.
+  `pokeplatinum` and `pokeheartgold` are checked out at the `decomp_commit` of the
+  pinned database, so bumping the `scrcmd-database` submodule moves them too.
+  `pokediamond`'s pin lives in `tests/common/fixture_pins.rs`.
 - **DSPRE fixtures** must be supplied manually under
   `tests/fixtures/dspre/<game>_DSPRE_contents/`. Tests that need them are skipped
   when the tree is absent, so a fresh clone still passes the rest of the suite.

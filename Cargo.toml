@@ -77,7 +77,6 @@ zip = { version = "8.6.0", default-features = false, features = ["deflate"] }
 indicatif = { version = "0.18.4", features = ["rayon"] }
 
 [build-dependencies]
-minreq = { version = "3.0.0", features = ["https-rustls"] }
 zip = { version = "8.6.0", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
