@@ -21,6 +21,9 @@ git_tag_enable = false
 git_release_enable = false
 
 # uxie is rotom's internal data crate; it has no version or release of its own.
+# `release = false` alone still makes git_only mode look for uxie in the last
+# release tag's tree. Out of git_only mode, its `publish = false` skips it.
 [[package]]
 name = "uxie"
 release = false
+git_only = false
