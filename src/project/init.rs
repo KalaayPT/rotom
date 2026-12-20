@@ -473,7 +473,10 @@ fn detect_workspace(root: &Path) -> Result<WorkspaceInfo> {
                     ],
                 ),
                 uxie::GameFamily::Platinum => (
-                    vec!["res/field/scripts".to_string()],
+                    vec![
+                        "res/field/maps".to_string(),
+                        "res/field/scripts".to_string(),
+                    ],
                     vec![
                         "include".to_string(),
                         "generated".to_string(),
@@ -485,7 +488,7 @@ fn detect_workspace(root: &Path) -> Result<WorkspaceInfo> {
             let binary_roots = match workspace.family {
                 uxie::GameFamily::HGSS => source_roots.clone(),
                 uxie::GameFamily::Platinum => {
-                    vec!["build/res/field/scripts/scr_seq.narc.p".to_string()]
+                    vec!["build/res/field/maps/scripts.p".to_string()]
                 }
                 uxie::GameFamily::DP => unreachable!("decomp detection should not resolve to DP"),
             };
@@ -666,6 +669,13 @@ mod tests {
         .unwrap();
     }
 
+    fn write_built_platinum_decomp(root: &Path) {
+        fs::create_dir_all(root.join("res/field/scripts")).unwrap();
+        fs::write(root.join("res/field/scripts.order"), "").unwrap();
+        fs::create_dir_all(root.join("build/res/field/maps")).unwrap();
+        fs::write(root.join("build/res/field/maps/mapbuild.stamp"), "").unwrap();
+    }
+
     fn make_user_db_dir(dir: &Path, version: &str) -> PathBuf {
         let user_dir = dir.join("user-db");
         fs::create_dir_all(&user_dir).unwrap();
@@ -676,8 +686,7 @@ mod tests {
     #[test]
     fn run_init_writes_config_from_existing_db_dir() {
         let root = tempdir().unwrap();
-        fs::create_dir_all(root.path().join("res/field/scripts")).unwrap();
-        fs::write(root.path().join("res/field/scripts/scripts.order"), "").unwrap();
+        write_built_platinum_decomp(root.path());
         fs::create_dir_all(root.path().join(COMMAND_DATABASE_DIR)).unwrap();
         write_database(
             &root
@@ -711,8 +720,7 @@ mod tests {
     #[test]
     fn run_init_copies_only_family_db_to_project() {
         let root = tempdir().unwrap();
-        fs::create_dir_all(root.path().join("res/field/scripts")).unwrap();
-        fs::write(root.path().join("res/field/scripts/scripts.order"), "").unwrap();
+        write_built_platinum_decomp(root.path());
 
         // User cache has multiple DBs; only the platinum one should land in the project.
         let user_dir = root.path().join("user-db");
@@ -737,8 +745,7 @@ mod tests {
     #[test]
     fn run_init_non_interactive_skips_conversion_prompt_without_error() {
         let root = tempdir().unwrap();
-        fs::create_dir_all(root.path().join("res/field/scripts")).unwrap();
-        fs::write(root.path().join("res/field/scripts/scripts.order"), "").unwrap();
+        write_built_platinum_decomp(root.path());
         fs::write(
             root.path().join("res/field/scripts/test.s"),
             "ScriptEntry Test\nScriptEntryEnd\n\nTest:\n    End\n",

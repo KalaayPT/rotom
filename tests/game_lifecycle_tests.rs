@@ -411,6 +411,7 @@ fn print_hash_report(
 /// Binary output: extensionless files under `build/res/field/scripts/scr_seq.narc.p/`.
 /// Known hashes: vendored SHA-256 manifest of pokeplatinum compiled binaries.
 #[test]
+#[ignore = "needs a built pokeplatinum fixture"]
 fn test_lifecycle_platinum_decomp() {
     let project = compile_decomp_fixture("pokeplatinum", "lifecycle_platinum_decomp");
 
@@ -440,6 +441,7 @@ fn test_lifecycle_heartgold_decomp() {
 
 /// Verify a Platinum binary round trip in its own checksum-verified fixture copy.
 #[test]
+#[ignore = "needs a built pokeplatinum fixture"]
 fn test_roundtrip_platinum_decomp() {
     let project = compile_decomp_fixture("pokeplatinum", "roundtrip_platinum_decomp");
     let binary_root = project.join("build/res/field/scripts/scr_seq.narc.p");

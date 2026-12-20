@@ -1125,11 +1125,6 @@ impl ConstantDb {
         include_dirs: &[PathBuf],
         include_path: &str,
     ) -> std::io::Result<bool> {
-        if Self::try_load_decomp_events_include_json(table, parent_dir, include_dirs, include_path)?
-        {
-            return Ok(true);
-        }
-
         if SymbolTable::try_load_generated_header_fallback(
             table,
             parent_dir,
@@ -1189,83 +1184,15 @@ impl ConstantDb {
             .unwrap_or_default()
     }
 
-    pub fn load_map_events<P: AsRef<Path>, Q: AsRef<Path>>(
-        &mut self,
-        decomp_root: P,
-        script_path: Q,
-    ) -> Result<(), CompileError> {
-        if self.uxie_project_root.is_some() {
-            return self.load_script_constants(script_path);
-        }
-
-        let Some(script_name) = script_path.as_ref().file_stem().and_then(|s| s.to_str()) else {
-            return Ok(());
-        };
-
-        let Some(map_name) = script_name.strip_prefix("scripts_") else {
-            return Ok(());
-        };
-
-        let events_json = decomp_root
-            .as_ref()
-            .join("res")
-            .join("field")
-            .join("events")
-            .join(format!("events_{}.json", map_name));
-
-        if !events_json.exists() {
-            return Ok(());
-        }
-
-        if let Some(symbols) = &mut self.uxie_symbols {
-            Arc::make_mut(symbols)
-                .load_events_json(&events_json)
-                .map_err(|e| CompileError::Database {
-                    message: format!("Failed to load map events JSON: {}", e),
-                })?;
-        }
-        Ok(())
-    }
-
     fn decomp_include_dirs(project_root: &Path) -> Vec<PathBuf> {
         vec![
             project_root.to_path_buf(),
             project_root.join("include"),
             project_root.join("generated"),
-            project_root.join("res/field/scripts"),
+            project_root.join("build"),
             project_root.join("asm"),
             project_root.join("files"),
         ]
-    }
-
-    fn try_load_decomp_events_include_json(
-        table: &mut SymbolTable,
-        parent_dir: &Path,
-        include_dirs: &[PathBuf],
-        include_path: &str,
-    ) -> std::io::Result<bool> {
-        if !include_path.contains("res/field/events/")
-            || !include_path.to_ascii_lowercase().ends_with(".h")
-        {
-            return Ok(false);
-        }
-
-        let json_path_str = include_path.replace(".h", ".json");
-        let json_rel = parent_dir.join(&json_path_str);
-        if json_rel.exists() {
-            table.load_events_json(&json_rel)?;
-            return Ok(true);
-        }
-
-        for dir in include_dirs {
-            let json_path = dir.join(&json_path_str);
-            if json_path.exists() {
-                table.load_events_json(&json_path)?;
-                return Ok(true);
-            }
-        }
-
-        Ok(false)
     }
 
     pub fn get(&self, name: &str) -> Option<i32> {
@@ -1858,67 +1785,6 @@ mod tests {
             constants.loaded_script_file_paths().is_empty(),
             "a directory must not be recorded as a loaded include"
         );
-    }
-
-    #[test]
-    fn test_try_load_decomp_events_include_json_loads_event_symbols() {
-        let temp_dir = unique_temp_dir("events_include_json");
-        let parent_dir = temp_dir.join("res/field/scripts");
-        let events_dir = temp_dir.join("res/field/events");
-        fs::create_dir_all(&parent_dir).expect("failed to create scripts dir");
-        fs::create_dir_all(&events_dir).expect("failed to create events dir");
-        fs::write(
-            events_dir.join("events_test_map.json"),
-            concat!(
-                "{\n",
-                "  \"object_events\": [\n",
-                "    { \"id\": \"LOCALID_HIKER\" },\n",
-                "    { \"id\": \"LOCALID_TWIN\" }\n",
-                "  ]\n",
-                "}\n"
-            ),
-        )
-        .expect("failed to write events json");
-
-        let mut table = SymbolTable::new();
-        let loaded = ConstantDb::try_load_decomp_events_include_json(
-            &mut table,
-            &parent_dir,
-            std::slice::from_ref(&temp_dir),
-            "res/field/events/events_test_map.h",
-        )
-        .expect("event include fallback should succeed");
-
-        fs::remove_dir_all(&temp_dir).ok();
-
-        assert!(loaded);
-        assert_eq!(table.resolve_constant("LOCALID_HIKER"), Some(0));
-        assert_eq!(table.resolve_constant("LOCALID_TWIN"), Some(1));
-    }
-
-    #[test]
-    fn test_try_load_decomp_events_include_json_ignores_non_event_headers() {
-        let temp_dir = unique_temp_dir("non_event_include_json");
-        fs::create_dir_all(&temp_dir).expect("failed to create temp dir");
-        fs::write(
-            temp_dir.join("not_events.json"),
-            "{ \"object_events\": [ { \"id\": \"LOCALID_HIKER\" } ] }",
-        )
-        .expect("failed to write json fixture");
-
-        let mut table = SymbolTable::new();
-        let loaded = ConstantDb::try_load_decomp_events_include_json(
-            &mut table,
-            &temp_dir,
-            &[],
-            "not_events.h",
-        )
-        .expect("non-event includes should be ignored");
-
-        fs::remove_dir_all(&temp_dir).ok();
-
-        assert!(!loaded);
-        assert_eq!(table.resolve_constant("LOCALID_HIKER"), None);
     }
 
     #[test]

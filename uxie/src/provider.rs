@@ -236,21 +236,12 @@ impl DecompProvider {
     }
 
     fn map_headers_path(&self) -> PathBuf {
-        let primary = match self.family {
+        match self.family {
             GameFamily::HGSS => self.root.join("src/data/map_headers.h"),
-            GameFamily::DP | GameFamily::Platinum => self.root.join("include/data/map_headers.h"),
-        };
-
-        if primary.exists() {
-            return primary;
+            GameFamily::DP | GameFamily::Platinum => {
+                self.root.join("build/res/field/maps/headers.h")
+            }
         }
-
-        let fallback = match self.family {
-            GameFamily::HGSS => self.root.join("include/data/map_headers.h"),
-            GameFamily::DP | GameFamily::Platinum => self.root.join("src/data/map_headers.h"),
-        };
-
-        if fallback.exists() { fallback } else { primary }
     }
 
     /// Reads this provider's C header table and returns the map headers, or an error with the file path.
@@ -768,7 +759,7 @@ mod tests {
     #[test]
     fn test_decomp_provider_loads_pt_headers() {
         let dir = tempfile::tempdir().unwrap();
-        let header_path = dir.path().join("include/data/map_headers.h");
+        let header_path = dir.path().join("build/res/field/maps/headers.h");
         fs::create_dir_all(header_path.parent().unwrap()).unwrap();
         fs::write(
             &header_path,
@@ -871,7 +862,7 @@ mod tests {
     #[test]
     fn test_decomp_provider_header_count_does_not_parse_invalid_values() {
         let dir = tempfile::tempdir().unwrap();
-        let header_path = dir.path().join("include/data/map_headers.h");
+        let header_path = dir.path().join("build/res/field/maps/headers.h");
         fs::create_dir_all(header_path.parent().unwrap()).unwrap();
         fs::write(
             &header_path,
@@ -895,7 +886,7 @@ mod tests {
     #[test]
     fn test_decomp_provider_header_count_uses_cached_headers_after_load() {
         let dir = tempfile::tempdir().unwrap();
-        let header_path = dir.path().join("include/data/map_headers.h");
+        let header_path = dir.path().join("build/res/field/maps/headers.h");
         fs::create_dir_all(header_path.parent().unwrap()).unwrap();
         fs::write(
             &header_path,
@@ -930,7 +921,7 @@ mod tests {
     #[test]
     fn test_decomp_provider_invalid_platinum_header_value_returns_error() {
         let dir = tempfile::tempdir().unwrap();
-        let header_path = dir.path().join("include/data/map_headers.h");
+        let header_path = dir.path().join("build/res/field/maps/headers.h");
         fs::create_dir_all(header_path.parent().unwrap()).unwrap();
         fs::write(
             &header_path,
@@ -974,7 +965,7 @@ mod tests {
     #[test]
     fn test_decomp_provider_caches_parse_failures_until_reconstructed() {
         let dir = tempfile::tempdir().unwrap();
-        let header_path = dir.path().join("include/data/map_headers.h");
+        let header_path = dir.path().join("build/res/field/maps/headers.h");
         fs::create_dir_all(header_path.parent().unwrap()).unwrap();
         fs::write(
             &header_path,
@@ -1030,7 +1021,7 @@ mod tests {
     #[test]
     fn test_decomp_provider_caches_headers_after_first_load() {
         let dir = tempfile::tempdir().unwrap();
-        let header_path = dir.path().join("include/data/map_headers.h");
+        let header_path = dir.path().join("build/res/field/maps/headers.h");
         fs::create_dir_all(header_path.parent().unwrap()).unwrap();
 
         fs::write(
@@ -1103,7 +1094,7 @@ mod tests {
     #[test]
     fn test_decomp_provider_query_helpers_cover_multi_match_and_missing() {
         let dir = tempfile::tempdir().unwrap();
-        let header_path = dir.path().join("include/data/map_headers.h");
+        let header_path = dir.path().join("build/res/field/maps/headers.h");
         fs::create_dir_all(header_path.parent().unwrap()).unwrap();
         fs::write(
             &header_path,
@@ -1194,7 +1185,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs a built pokeplatinum for area_data names, and waiting on an upstream pokeplatinum fix to its map header music names"]
+    #[ignore = "needs a built pokeplatinum fixture"]
     fn integration_platinum_provider_alignment_real_fixtures() {
         assert_provider_alignment_real_fixtures(
             "dspre/pt_DSPRE_contents",

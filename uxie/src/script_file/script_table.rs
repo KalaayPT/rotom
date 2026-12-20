@@ -42,7 +42,7 @@ pub struct ScriptTable {
     /// ([`load_dspre_script_dir`](Self::load_dspre_script_dir) and
     /// [`load_hgss_script_dir`](Self::load_hgss_script_dir)) and by
     /// [`load_order_file`](Self::load_order_file) for `scripts.order` names
-    /// that have a matching source file in the same directory.
+    /// that have a matching source file.
     pub(crate) paths: FxHashMap<usize, PathBuf>,
 }
 
@@ -56,10 +56,12 @@ impl ScriptTable {
     ///
     /// Each line in the file becomes a script name, with its line number
     /// (0-indexed) as the file ID. Empty lines and lines starting with `#`
-    /// are skipped. Script sources are expected alongside the order file
-    /// (`<name>.s` / `<name>.rotom` in the same directory); the path of any
-    /// such file found is recorded for [`get_path`](Self::get_path). Having
-    /// both formats for one script is rejected as malformed project state.
+    /// are skipped. Each script's source (`.s` / `.rotom`) is looked up next
+    /// to the order file: `maps/<map>/scripts` for `scripts_<map>`,
+    /// `maps/<map>/init` for `scripts_init_<map>`, or the shared
+    /// `scripts/<name>` for `scripts_<name>`. The path of any such file found
+    /// is recorded for [`get_path`](Self::get_path). Finding more than one
+    /// source for a script is rejected as malformed project state.
     pub fn load_order_file(&mut self, path: impl AsRef<Path>) -> std::io::Result<()> {
         let path = path.as_ref();
         let content = std::fs::read_to_string(path).map_err(|err| {
@@ -80,20 +82,24 @@ impl ScriptTable {
                 .iter()
                 .enumerate()
                 .map(|(i, name)| {
-                    let native = dir.join(format!("{name}.rotom"));
-                    let legacy = dir.join(format!("{name}.s"));
-                    match (native.is_file(), legacy.is_file()) {
-                        (true, true) => Err(io::Error::new(
+                    let files: Vec<PathBuf> = order_member_sources(dir, name)
+                        .into_iter()
+                        .flat_map(|(dir, stem)| {
+                            ["rotom", "s"].map(|ext| dir.join(format!("{stem}.{ext}")))
+                        })
+                        .filter(|file| file.is_file())
+                        .collect();
+                    match files.as_slice() {
+                        [first, second, ..] => Err(io::Error::new(
                             io::ErrorKind::InvalidData,
                             format!(
                                 "Multiple source files found for script '{name}': {} and {}",
-                                native.display(),
-                                legacy.display()
+                                first.display(),
+                                second.display()
                             ),
                         )),
-                        (true, false) => Ok(Some((start + i, native))),
-                        (false, true) => Ok(Some((start + i, legacy))),
-                        (false, false) => Ok(None),
+                        [file] => Ok(Some((start + i, file.clone()))),
+                        [] => Ok(None),
                     }
                 })
                 .collect::<io::Result<Vec<_>>>()?
@@ -274,9 +280,8 @@ impl ScriptTable {
     /// observed while loading the table.
     ///
     /// Covers directory-enumerated entries (DSPRE and HGSS loaders) and
-    /// `scripts.order` names that matched a source file in the order file's
-    /// directory. Returns `None` for IDs not in the table or names with no
-    /// matching source file.
+    /// `scripts.order` names that matched a source file. Returns `None` for
+    /// IDs not in the table or names with no matching source file.
     pub fn get_path(&self, id: usize) -> Option<&Path> {
         self.paths.get(&id).map(PathBuf::as_path)
     }
@@ -290,6 +295,22 @@ impl ScriptTable {
     pub fn get_all_names(&self) -> &[String] {
         &self.names
     }
+}
+
+/// Where the source of `scripts.order` member `name` can be, as directory and
+/// file stem, relative to the order file's directory.
+fn order_member_sources(dir: &Path, name: &str) -> Vec<(PathBuf, String)> {
+    let Some(stem) = name.strip_prefix("scripts_") else {
+        return Vec::new();
+    };
+    let mut sources = vec![
+        (dir.join("maps").join(stem), "scripts".to_string()),
+        (dir.join("scripts"), stem.to_string()),
+    ];
+    if let Some(map) = stem.strip_prefix("init_") {
+        sources.push((dir.join("maps").join(map), "init".to_string()));
+    }
+    sources
 }
 
 fn parse_hgss_script_filename(file_name: &str) -> Result<Option<(usize, String)>, String> {
@@ -445,38 +466,49 @@ mod tests {
 
     #[test]
     fn test_get_path_for_order_file_reconstructs_source_path() {
-        // A `scripts.order` name resolves to the source file in the same dir.
+        // `scripts.order` names resolve to per-map or shared sources.
         let dir = tempdir().unwrap();
+        let root = dir.path();
         fs::write(
-            dir.path().join("scripts.order"),
-            "scripts_common\nscripts_jubilife_city\n",
+            root.join("scripts.order"),
+            "scripts_jubilife_city\nscripts_init_jubilife_city\nscripts_common\nscripts_route_201\n",
         )
         .unwrap();
-        fs::write(dir.path().join("scripts_common.s"), "").unwrap();
-        fs::write(dir.path().join("scripts_common.rotom"), "").unwrap();
-        // scripts_jubilife_city has no source file on disk -> no path.
+        fs::create_dir_all(root.join("maps/jubilife_city")).unwrap();
+        fs::create_dir_all(root.join("scripts")).unwrap();
+        fs::write(root.join("maps/jubilife_city/scripts.s"), "").unwrap();
+        fs::write(root.join("maps/jubilife_city/scripts.rotom"), "").unwrap();
+        fs::write(root.join("maps/jubilife_city/init.s"), "").unwrap();
+        fs::write(root.join("scripts/common.s"), "").unwrap();
+        // scripts_route_201 has no source file on disk -> no path.
 
         let mut table = ScriptTable::new();
         let error = table
-            .load_order_file(dir.path().join("scripts.order"))
+            .load_order_file(root.join("scripts.order"))
             .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         assert!(error.to_string().contains("Multiple source files"));
-        fs::remove_file(dir.path().join("scripts_common.s")).unwrap();
+        fs::remove_file(root.join("maps/jubilife_city/scripts.s")).unwrap();
 
         let mut table = ScriptTable::new();
-        table
-            .load_order_file(dir.path().join("scripts.order"))
-            .unwrap();
+        table.load_order_file(root.join("scripts.order")).unwrap();
 
         assert_eq!(
             table.get_path(0),
-            Some(dir.path().join("scripts_common.rotom").as_path())
+            Some(root.join("maps/jubilife_city/scripts.rotom").as_path())
         );
-        assert_eq!(table.get_path(1), None);
+        assert_eq!(
+            table.get_path(1),
+            Some(root.join("maps/jubilife_city/init.s").as_path())
+        );
+        assert_eq!(
+            table.get_path(2),
+            Some(root.join("scripts/common.s").as_path())
+        );
+        assert_eq!(table.get_path(3), None);
         assert_eq!(
             table.order_path(),
-            Some(dir.path().join("scripts.order").as_path())
+            Some(root.join("scripts.order").as_path())
         );
     }
 
@@ -537,6 +569,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs a built pokeplatinum fixture"]
     fn integration_load_order_file_platinum_real_fixture() {
         let Some(root) = crate::test_env::fixture_path(
             "decomp/pokeplatinum",
@@ -545,7 +578,7 @@ mod tests {
             return;
         };
 
-        let order_path = root.join("res/field/scripts/scripts.order");
+        let order_path = root.join("res/field/scripts.order");
         if !order_path.exists() {
             eprintln!(
                 "Skipping script table integration test (Platinum decomp): missing {}",

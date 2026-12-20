@@ -18,7 +18,8 @@
 //! The table can be loaded from:
 //! - **HGSS binary**: Read from arm9.bin (pointer at 0x40164)
 //! - **HGSS decomp**: Parse `src/fieldmap.c` `sScriptBankMapping` table
-//! - **Platinum decomp**: Parse `src/script_manager.c` `SCRIPT_RANGE_TABLE` macro
+//! - **Platinum decomp**: Parse the `SCRIPT_RANGE_TABLE` macro in
+//!   `include/constants/field/script_ranges.h`
 //! - **Platinum binary**: Hardcoded (no clean table in binary)
 
 use crate::c_parser::SymbolTable;
@@ -643,7 +644,7 @@ impl GlobalScriptTable {
         })
     }
 
-    /// Parse Platinum `SCRIPT_RANGE_TABLE` macro from script_manager.c source.
+    /// Parse Platinum `SCRIPT_RANGE_TABLE` macro from `script_ranges.h` source.
     ///
     /// Parses the macro table format:
     /// ```c
@@ -686,7 +687,7 @@ impl GlobalScriptTable {
         Some(Self::from_entries(entries))
     }
 
-    /// Parse Platinum `SCRIPT_RANGE_TABLE` macro from script_manager.c file path.
+    /// Parse Platinum `SCRIPT_RANGE_TABLE` macro from a `script_ranges.h` path.
     pub fn from_platinum_decomp_file(
         path: impl AsRef<Path>,
         symbols: &SymbolTable,
@@ -1358,24 +1359,21 @@ const struct ScriptBankMapping sScriptBankMapping[30] = {
     }
 
     #[test]
+    #[ignore = "needs a built pokeplatinum fixture"]
     fn test_platinum_decomp_real_fixture_matches_hardcoded_table() {
-        let Some(script_manager_path) = crate::test_env::fixture_file(
+        let Some(decomp_root) = crate::test_env::fixture_path(
             "decomp/pokeplatinum",
-            &["src/script_manager.c"],
             "Platinum decomp global-script-table integration test",
         ) else {
             return;
         };
 
-        let decomp_root = script_manager_path
-            .parent()
-            .and_then(std::path::Path::parent)
-            .expect("script_manager.c should be under <decomp>/src");
-
-        let ws = crate::workspace::Workspace::open_decomp(decomp_root).unwrap();
-        let decomp_table =
-            GlobalScriptTable::from_platinum_decomp_file(&script_manager_path, &ws.symbols)
-                .unwrap();
+        let ws = crate::workspace::Workspace::open_decomp(&decomp_root).unwrap();
+        let decomp_table = GlobalScriptTable::from_platinum_decomp_file(
+            decomp_root.join("include/constants/field/script_ranges.h"),
+            &ws.symbols,
+        )
+        .unwrap();
         let hardcoded_table = GlobalScriptTable::platinum_hardcoded();
 
         assert_eq!(decomp_table.len(), PLATINUM_TABLE_ENTRY_COUNT);

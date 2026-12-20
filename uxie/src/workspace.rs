@@ -87,8 +87,7 @@ impl Workspace {
 
         let decomp_markers = [
             path.join("include/constants"),
-            path.join("res/field/scripts/scripts.order"),
-            path.join("include/data/map_headers.h"),
+            path.join("res/field/scripts.order"),
             path.join("src/data/map_headers.h"),
             path.join("src/script_manager.c"),
             path.join("src/fieldmap.c"),
@@ -280,8 +279,8 @@ impl Workspace {
     ///
     /// Covers scripts enumerated from a directory (DSPRE `expanded/scripts`,
     /// HGSS `files/fielddata/script`) and `scripts.order` names that matched a
-    /// source file in the order file's directory (decomp). Returns `None` for
-    /// IDs absent from the table or names with no matching source file.
+    /// source file (decomp). Returns `None` for IDs absent from the table or
+    /// names with no matching source file.
     pub fn script_source_path(&self, script_file_id: u16) -> Option<std::path::PathBuf> {
         self.scripts
             .get_path(usize::from(script_file_id))
@@ -296,9 +295,10 @@ impl Workspace {
     /// returned even when absent because creating it replaces the fallback table.
     pub fn global_script_table_source_path(&self) -> Option<PathBuf> {
         match (self.project_type, self.family) {
-            (ProjectType::Decomp, GameFamily::Platinum) => {
-                Some(self.project_path.join("src/script_manager.c"))
-            }
+            (ProjectType::Decomp, GameFamily::Platinum) => Some(
+                self.project_path
+                    .join("include/constants/field/script_ranges.h"),
+            ),
             (ProjectType::Decomp, GameFamily::HGSS) => {
                 Some(self.project_path.join("src/fieldmap.c"))
             }
@@ -1058,6 +1058,17 @@ impl Workspace {
 
         let (game, family) = Self::detect_decomp_game(&root);
 
+        // Platinum scripts include headers that only the build generates, and
+        // its archive indices exist only there.
+        if family == GameFamily::Platinum
+            && !root.join("build/res/field/maps/mapbuild.stamp").is_file()
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "the project has not been built; run `make` first",
+            ));
+        }
+
         let sm = SourceManager::new();
         let mut symbols = SymbolTable::with_source_manager(sm.clone());
 
@@ -1065,7 +1076,7 @@ impl Workspace {
         Self::load_project_symbols_broad(&root, &mut symbols, family)?;
 
         let mut scripts = ScriptTable::new();
-        let scripts_order = root.join("res/field/scripts/scripts.order");
+        let scripts_order = root.join("res/field/scripts.order");
         if scripts_order.exists() {
             scripts.load_order_file(scripts_order)?;
         } else if family == GameFamily::HGSS {
@@ -1102,9 +1113,9 @@ impl Workspace {
                 }
             }
             GameFamily::Platinum => {
-                let script_manager_path = root.join("src/script_manager.c");
-                if script_manager_path.exists() {
-                    GlobalScriptTable::from_platinum_decomp_file(&script_manager_path, &symbols)?
+                let range_table_path = root.join("include/constants/field/script_ranges.h");
+                if range_table_path.exists() {
+                    GlobalScriptTable::from_platinum_decomp_file(&range_table_path, &symbols)?
                 } else {
                     GlobalScriptTable::platinum_western_hardcoded()
                 }
@@ -1207,7 +1218,6 @@ impl Workspace {
         for root in [
             project_root.join("include/constants"),
             project_root.join("generated"),
-            project_root.join("res/field/scripts"),
             project_root.join("res/text"),
             project_root.join("build/res/text/bank"),
             project_root.join("files"),
@@ -1219,10 +1229,7 @@ impl Workspace {
         }
         for path in [
             project_root.join("include/script_manager.h"),
-            project_root.join("build/res/field/scripts/scr_seq.naix.h"),
-            project_root.join("build/debug/res/field/scripts/scr_seq.naix.h"),
-            project_root.join("build/release/res/field/scripts/scr_seq.naix.h"),
-            project_root.join("res/field/scripts/scr_seq.naix.h"),
+            project_root.join("build/res/field/maps/scr_seq.naix"),
             project_root.join("files/fielddata/script/scr_seq.naix"),
             project_root.join("fielddata/script/scr_seq.naix"),
             project_root.join("files/msgdata/msg.naix"),
@@ -1484,10 +1491,7 @@ impl Workspace {
         // These files define symbols like `scripts_common`, `NARC_scr_seq_*`, and `NARC_msg_*`.
         let index_files = [
             root.join("include/script_manager.h"),
-            root.join("build/res/field/scripts/scr_seq.naix.h"),
-            root.join("build/debug/res/field/scripts/scr_seq.naix.h"),
-            root.join("build/release/res/field/scripts/scr_seq.naix.h"),
-            root.join("res/field/scripts/scr_seq.naix.h"),
+            root.join("build/res/field/maps/scr_seq.naix"),
             root.join("files/fielddata/script/scr_seq.naix"),
             root.join("fielddata/script/scr_seq.naix"),
             root.join("files/msgdata/msg.naix"),
@@ -1499,21 +1503,21 @@ impl Workspace {
             }
         }
 
-        // 8. Platinum NARC index constants used as map header field values. The
-        // decomp build generates a `.naix` header from each `.order` list, but
-        // that artifact is not checked in, so read the list directly: line N
-        // names NARC member N. Without these, `area_data_*`, `events_*`,
-        // `map_matrix_*` and `encounters_*` cannot be resolved and the whole
-        // header table fails to parse.
-        let narc_index_lists = [
-            root.join("res/field/area_data/area_data.order"),
-            root.join("res/field/events/zone_event.order"),
-            root.join("res/field/matrices/map_matrices.order"),
-            root.join("res/field/encounters/encounters.order"),
+        // 8. Platinum NARC index constants used as map header field values,
+        // from the `.naix` headers the build generates for each archive.
+        // Without these, `area_data_*`, `map_group_*`, `encounters_*`,
+        // `events_*` and the music IDs cannot be resolved and the whole header
+        // table fails to parse.
+        let built_narc_indices = [
+            root.join("build/res/field/area_data/area_data.naix"),
+            root.join("build/res/field/maps/map_matrix.naix"),
+            root.join("build/res/field/maps/pl_enc_data.naix"),
+            root.join("build/res/field/maps/zone_event.naix"),
+            root.join("build/res/sound/pl_sound_data.naix"),
         ];
-        for list in narc_index_lists {
-            if list.exists() {
-                symbols.load_list_file(list)?;
+        for index in built_narc_indices {
+            if index.exists() {
+                symbols.load_header(index)?;
             }
         }
 
@@ -1537,7 +1541,6 @@ impl Workspace {
         let map_header_defs = [
             root.join("include/map_header.h"),
             root.join("include/encounter_tables_narc.h"),
-            root.join("include/data/map_headers.h"),
             root.join("src/data/map_headers.h"),
         ];
         for path in map_header_defs {
@@ -1553,11 +1556,11 @@ impl Workspace {
         // manifest — it is the member index.
         Self::load_encdata_constants(symbols, &root.join("include/encounter_tables_narc.h"))?;
 
-        // NOTE: We intentionally do NOT load res/field/events or
-        // build/res/field/events headers here. Those contain per-map
-        // LOCALID_* definitions that conflict across maps. Each script should
-        // load its own events header via #include resolution in
-        // collect_constants_for_file() or collect_constants_for_source().
+        // NOTE: We intentionally do NOT load build/res/field/maps/locals
+        // headers here. Those contain per-map LOCALID_* definitions that
+        // conflict across maps. Each script should load its own locals header
+        // via #include resolution in collect_constants_for_file() or
+        // collect_constants_for_source().
 
         if let Some(command_database) = Self::command_database_path(root, family) {
             symbols.load_database_var_flag_constants(command_database)?;
@@ -1652,11 +1655,11 @@ impl Workspace {
         if self.project_type == ProjectType::Decomp {
             include_dirs.push(self.project_path.clone());
             include_dirs.push(self.project_path.join("include"));
-            include_dirs.push(self.project_path.join("res/field/scripts"));
+            include_dirs.push(self.project_path.join("build"));
         }
 
         let mut table = SymbolTable::with_parent(self.symbols.clone());
-        self.load_project_constants_recursive(&mut table, path.as_ref(), &include_dirs)?;
+        table.load_recursive(path.as_ref(), &include_dirs)?;
         Ok(table)
     }
 
@@ -1669,105 +1672,12 @@ impl Workspace {
         if self.project_type == ProjectType::Decomp {
             include_dirs.push(self.project_path.clone());
             include_dirs.push(self.project_path.join("include"));
-            include_dirs.push(self.project_path.join("res/field/scripts"));
+            include_dirs.push(self.project_path.join("build"));
         }
 
         let mut table = SymbolTable::with_parent(self.symbols.clone());
-        self.load_project_constants_recursive_str(
-            &mut table,
-            source,
-            current_file_dir.as_ref(),
-            &include_dirs,
-        )?;
+        table.load_recursive_str(source, current_file_dir.as_ref(), &include_dirs)?;
         Ok(table)
-    }
-
-    fn load_project_constants_recursive(
-        &self,
-        table: &mut SymbolTable,
-        path: &Path,
-        include_dirs: &[PathBuf],
-    ) -> std::io::Result<()> {
-        if self.project_type == ProjectType::Decomp {
-            let mut unresolved_include_handler = |table: &mut SymbolTable,
-                                                  parent_dir: &Path,
-                                                  include_dirs: &[PathBuf],
-                                                  include_path: &str|
-             -> std::io::Result<bool> {
-                Self::try_load_decomp_events_include_json(
-                    table,
-                    parent_dir,
-                    include_dirs,
-                    include_path,
-                )
-            };
-            table.load_recursive_with_handler(
-                path,
-                include_dirs,
-                Some(&mut unresolved_include_handler),
-            )
-        } else {
-            table.load_recursive(path, include_dirs)
-        }
-    }
-
-    fn load_project_constants_recursive_str(
-        &self,
-        table: &mut SymbolTable,
-        source: &str,
-        current_file_dir: &Path,
-        include_dirs: &[PathBuf],
-    ) -> std::io::Result<()> {
-        if self.project_type == ProjectType::Decomp {
-            let mut unresolved_include_handler = |table: &mut SymbolTable,
-                                                  parent_dir: &Path,
-                                                  include_dirs: &[PathBuf],
-                                                  include_path: &str|
-             -> std::io::Result<bool> {
-                Self::try_load_decomp_events_include_json(
-                    table,
-                    parent_dir,
-                    include_dirs,
-                    include_path,
-                )
-            };
-            table.load_recursive_str_with_handler(
-                source,
-                current_file_dir,
-                include_dirs,
-                Some(&mut unresolved_include_handler),
-            )
-        } else {
-            table.load_recursive_str(source, current_file_dir, include_dirs)
-        }
-    }
-
-    fn try_load_decomp_events_include_json(
-        table: &mut SymbolTable,
-        parent_dir: &Path,
-        include_dirs: &[PathBuf],
-        include_path: &str,
-    ) -> std::io::Result<bool> {
-        if !include_path.contains("res/field/events/") || !include_path.ends_with(".h") {
-            return Ok(false);
-        }
-
-        let json_path_str = include_path.replace(".h", ".json");
-        let json_rel = parent_dir.join(&json_path_str);
-        if json_rel.exists() {
-            table.load_events_json(&json_rel)?;
-            return Ok(true);
-        }
-
-        for dir in include_dirs {
-            let json_path = dir.join(&json_path_str);
-            if json_path.exists() {
-                table.load_events_json(&json_path)?;
-                return Ok(true);
-            }
-        }
-
-        Ok(false)
     }
 
     /// Resolve a symbolic constant from the workspace symbol table.
@@ -1902,6 +1812,13 @@ mod tests {
         }
 
         Ok(None)
+    }
+
+    /// The build output a Platinum decomp needs before it opens.
+    fn write_platinum_build_stamp(root: &Path) {
+        let maps = root.join("build/res/field/maps");
+        fs::create_dir_all(&maps).unwrap();
+        fs::write(maps.join("mapbuild.stamp"), "").unwrap();
     }
 
     fn write_command_database_var_flag_fixture(root: &Path) -> PathBuf {
@@ -2255,32 +2172,22 @@ mod tests {
         let root = dir.path();
 
         std::fs::create_dir_all(root.join("include")).unwrap();
-        std::fs::create_dir_all(root.join("res/field/scripts")).unwrap();
-        std::fs::create_dir_all(root.join("res/field/events")).unwrap();
+        std::fs::create_dir_all(root.join("res/field/maps/test_map")).unwrap();
+        std::fs::create_dir_all(root.join("build/res/field/maps/locals")).unwrap();
+        write_platinum_build_stamp(root);
 
+        std::fs::write(root.join("res/field/scripts.order"), "scripts_test_map\n").unwrap();
         std::fs::write(
-            root.join("res/field/scripts/scripts.order"),
-            "test_script\n",
-        )
-        .unwrap();
-        std::fs::write(
-            root.join("res/field/scripts/test_script.s"),
+            root.join("res/field/maps/test_map/scripts.s"),
             concat!(
-                "#include \"res/field/events/events_test_map.h\"\n",
+                "#include \"res/field/maps/locals/test_map.h\"\n",
                 "ApplyMovement LOCALID_HIKER, TestMovement\n",
             ),
         )
         .unwrap();
         std::fs::write(
-            root.join("res/field/events/events_test_map.json"),
-            concat!(
-                "{\n",
-                "  \"object_events\": [\n",
-                "    { \"id\": \"LOCALID_HIKER\" },\n",
-                "    { \"id\": \"LOCALID_TWIN\" }\n",
-                "  ]\n",
-                "}\n"
-            ),
+            root.join("build/res/field/maps/locals/test_map.h"),
+            "#define LOCALID_HIKER 0\n#define LOCALID_TWIN 1\n",
         )
         .unwrap();
 
@@ -2290,7 +2197,7 @@ mod tests {
         assert_eq!(ws.resolve_constant("LOCALID_TWIN"), None);
 
         let symbols = ws
-            .collect_constants_for_file(root.join("res/field/scripts/test_script.s"))
+            .collect_constants_for_file(root.join("res/field/maps/test_map/scripts.s"))
             .unwrap();
 
         assert_eq!(symbols.resolve_constant("LOCALID_HIKER"), Some(0));
@@ -2299,103 +2206,6 @@ mod tests {
         let resolved =
             ws.resolve_script_symbols_with("ApplyMovement LOCALID_HIKER, TestMovement", &symbols);
         assert_eq!(resolved, "ApplyMovement 0, TestMovement");
-    }
-
-    #[test]
-    fn test_collect_constants_for_file_propagates_event_json_parse_errors() {
-        let dir = tempdir().unwrap();
-        let root = dir.path();
-
-        std::fs::create_dir_all(root.join("include")).unwrap();
-        std::fs::create_dir_all(root.join("res/field/scripts")).unwrap();
-        std::fs::create_dir_all(root.join("res/field/events")).unwrap();
-
-        std::fs::write(
-            root.join("res/field/scripts/scripts.order"),
-            "test_script\n",
-        )
-        .unwrap();
-        std::fs::write(
-            root.join("res/field/scripts/test_script.s"),
-            "#include \"res/field/events/events_test_map.h\"\n",
-        )
-        .unwrap();
-        std::fs::write(
-            root.join("res/field/events/events_test_map.json"),
-            "{ this is not valid json }",
-        )
-        .unwrap();
-
-        let ws = Workspace::open_decomp(root).unwrap();
-        let err = ws
-            .collect_constants_for_file(root.join("res/field/scripts/test_script.s"))
-            .unwrap_err();
-
-        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
-    }
-
-    #[test]
-    fn test_collect_constants_for_file_propagates_event_json_schema_errors() {
-        let dir = tempdir().unwrap();
-        let root = dir.path();
-
-        std::fs::create_dir_all(root.join("include")).unwrap();
-        std::fs::create_dir_all(root.join("res/field/scripts")).unwrap();
-        std::fs::create_dir_all(root.join("res/field/events")).unwrap();
-
-        std::fs::write(
-            root.join("res/field/scripts/scripts.order"),
-            "test_script\n",
-        )
-        .unwrap();
-        std::fs::write(
-            root.join("res/field/scripts/test_script.s"),
-            "#include \"res/field/events/events_test_map.h\"\n",
-        )
-        .unwrap();
-        std::fs::write(root.join("res/field/events/events_test_map.json"), "{}").unwrap();
-
-        let ws = Workspace::open_decomp(root).unwrap();
-        let err = ws
-            .collect_constants_for_file(root.join("res/field/scripts/test_script.s"))
-            .unwrap_err();
-
-        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
-        assert!(err.to_string().contains("object_events"));
-    }
-
-    #[test]
-    fn test_collect_constants_for_file_propagates_event_json_entry_id_errors() {
-        let dir = tempdir().unwrap();
-        let root = dir.path();
-
-        std::fs::create_dir_all(root.join("include")).unwrap();
-        std::fs::create_dir_all(root.join("res/field/scripts")).unwrap();
-        std::fs::create_dir_all(root.join("res/field/events")).unwrap();
-
-        std::fs::write(
-            root.join("res/field/scripts/scripts.order"),
-            "test_script\n",
-        )
-        .unwrap();
-        std::fs::write(
-            root.join("res/field/scripts/test_script.s"),
-            "#include \"res/field/events/events_test_map.h\"\n",
-        )
-        .unwrap();
-        std::fs::write(
-            root.join("res/field/events/events_test_map.json"),
-            r#"{ "object_events": [ {} ] }"#,
-        )
-        .unwrap();
-
-        let ws = Workspace::open_decomp(root).unwrap();
-        let err = ws
-            .collect_constants_for_file(root.join("res/field/scripts/test_script.s"))
-            .unwrap_err();
-
-        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
-        assert!(err.to_string().contains("object_events[0].id"));
     }
 
     #[test]
@@ -2540,6 +2350,12 @@ mod tests {
         let mut const_file = fs::File::create(root.join("include/constants/test.h")).unwrap();
         writeln!(const_file, "#define TEST_VALUE 42").unwrap();
 
+        let err = Workspace::open(root)
+            .err()
+            .expect("an unbuilt Platinum decomp must not open");
+        assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+
+        write_platinum_build_stamp(root);
         let ws = Workspace::open(root).unwrap();
 
         assert_eq!(ws.project_type, ProjectType::Decomp);
@@ -2553,12 +2369,13 @@ mod tests {
         let dir = tempdir().unwrap();
         let root = dir.path().join("totally_generic_project");
 
-        fs::create_dir_all(root.join("res/field/scripts")).unwrap();
+        fs::create_dir_all(root.join("res/field")).unwrap();
         fs::write(
-            root.join("res/field/scripts/scripts.order"),
+            root.join("res/field/scripts.order"),
             "script_main\nscript_event\n",
         )
         .unwrap();
+        write_platinum_build_stamp(&root);
 
         let ws = Workspace::open(&root).unwrap();
 
@@ -2691,19 +2508,20 @@ mod tests {
     #[test]
     fn global_script_table_source_path_matches_workspace_layout() {
         let decomp = tempdir().unwrap();
-        fs::create_dir_all(decomp.path().join("include/constants")).unwrap();
-        fs::create_dir_all(decomp.path().join("src")).unwrap();
-        let script_manager = decomp.path().join("src/script_manager.c");
-        fs::write(&script_manager, "").unwrap();
+        fs::create_dir_all(decomp.path().join("include/constants/field")).unwrap();
+        let script_ranges = decomp
+            .path()
+            .join("include/constants/field/script_ranges.h");
+        fs::write(&script_ranges, "").unwrap();
         let workspace = Workspace::new(decomp.path().to_path_buf(), Game::Platinum);
         assert_eq!(
             workspace.global_script_table_source_path(),
-            Some(script_manager)
+            Some(script_ranges.clone())
         );
-        fs::remove_file(decomp.path().join("src/script_manager.c")).unwrap();
+        fs::remove_file(&script_ranges).unwrap();
         assert_eq!(
             workspace.global_script_table_source_path(),
-            Some(decomp.path().join("src/script_manager.c"))
+            Some(script_ranges)
         );
 
         let dspre = tempdir().unwrap();
@@ -2720,10 +2538,10 @@ mod tests {
         let root = dir.path();
 
         fs::create_dir_all(root.join("include/constants")).unwrap();
-        fs::create_dir_all(root.join("res/field/scripts")).unwrap();
+        fs::create_dir_all(root.join("res/field")).unwrap();
+        write_platinum_build_stamp(root);
 
-        let mut order_file =
-            fs::File::create(root.join("res/field/scripts/scripts.order")).unwrap();
+        let mut order_file = fs::File::create(root.join("res/field/scripts.order")).unwrap();
         writeln!(order_file, "script_main").unwrap();
         writeln!(order_file, "script_event").unwrap();
 
@@ -2740,6 +2558,7 @@ mod tests {
 
         fs::create_dir_all(root.join("include/constants")).unwrap();
         fs::create_dir_all(root.join("res/text")).unwrap();
+        write_platinum_build_stamp(root);
         fs::write(
             root.join("res/text/location_names.json"),
             r#"{"messages":[{"ja_JP":"jp_only_location"}]}"#,
@@ -2760,6 +2579,7 @@ mod tests {
 
         fs::create_dir_all(root.join("include/constants")).unwrap();
         fs::create_dir_all(root.join("res/text")).unwrap();
+        write_platinum_build_stamp(root);
         fs::write(
             root.join("res/text/location_names.json"),
             r#"{"messages":[{"id":"LOCATION_ONLY_ID"}]}"#,
@@ -3007,12 +2827,9 @@ mod tests {
         let root = dir.path().join("pokeheartgold");
 
         fs::create_dir_all(root.join("include/constants")).unwrap();
-        fs::create_dir_all(root.join("res/field/scripts")).unwrap();
-        fs::write(
-            root.join("res/field/scripts/scripts.order"),
-            "script_main\n",
-        )
-        .unwrap();
+        fs::create_dir_all(root.join("res/field")).unwrap();
+        fs::write(root.join("res/field/scripts.order"), "script_main\n").unwrap();
+        write_platinum_build_stamp(&root);
 
         let ws = Workspace::open(&root).unwrap();
 
@@ -3091,7 +2908,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "waiting on an upstream pokeplatinum fix to its map header music names"]
+    #[ignore = "needs a built pokeplatinum fixture"]
     fn integration_open_platinum_decomp_real_fixture() {
         let Some(root) = crate::test_env::fixture_path(
             "decomp/pokeplatinum",
@@ -3107,7 +2924,7 @@ mod tests {
         assert_eq!(ws.family, GameFamily::Platinum);
         assert_eq!(ws.provider.get_map_header_count().unwrap(), 593);
 
-        let scripts_order = root.join("res/field/scripts/scripts.order");
+        let scripts_order = root.join("res/field/scripts.order");
         if scripts_order.exists() {
             let expected_first = fs::read_to_string(&scripts_order)
                 .unwrap()
@@ -3220,11 +3037,12 @@ mod tests {
     }
 
     #[test]
-    fn test_open_decomp_missing_script_manager_uses_hardcoded_global_script_table() {
+    fn test_open_decomp_missing_script_ranges_uses_hardcoded_global_script_table() {
         let dir = tempdir().unwrap();
         let root = dir.path();
 
         fs::create_dir_all(root.join("include/constants")).unwrap();
+        write_platinum_build_stamp(root);
 
         let ws = Workspace::open(root).unwrap();
         let hardcoded = GlobalScriptTable::platinum_hardcoded();
@@ -3234,18 +3052,19 @@ mod tests {
     }
 
     #[test]
-    fn test_open_decomp_invalid_script_manager_returns_invalid_data() {
+    fn test_open_decomp_invalid_script_ranges_returns_invalid_data() {
         let dir = tempdir().unwrap();
         let root = dir.path();
 
-        fs::create_dir_all(root.join("include/constants")).unwrap();
-        fs::create_dir_all(root.join("src")).unwrap();
+        fs::create_dir_all(root.join("include/constants/field")).unwrap();
+        write_platinum_build_stamp(root);
 
-        let mut script_manager = fs::File::create(root.join("src/script_manager.c")).unwrap();
-        writeln!(script_manager, "not a SCRIPT_RANGE_TABLE file").unwrap();
+        let mut script_ranges =
+            fs::File::create(root.join("include/constants/field/script_ranges.h")).unwrap();
+        writeln!(script_ranges, "// not a SCRIPT_RANGE_TABLE file").unwrap();
 
         match Workspace::open(root) {
-            Ok(_) => panic!("Expected open to fail for invalid script_manager.c"),
+            Ok(_) => panic!("Expected open to fail for invalid script_ranges.h"),
             Err(err) => {
                 assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
                 assert!(err.to_string().contains("SCRIPT_RANGE_TABLE"));
@@ -3778,8 +3597,8 @@ mod tests {
         touch_markers(
             dir.path(),
             &[
-                "res/field/scripts/scripts.order",
-                "include/data/map_headers.h",
+                "res/field/scripts.order",
+                "include/constants/field/script_ranges.h",
                 "src/script_manager.c",
             ],
         );

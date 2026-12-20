@@ -40,6 +40,7 @@ fn test_hgss_dspre_workspace() -> Option<Workspace> {
 }
 
 #[test]
+#[ignore = "needs a built pokeplatinum fixture"]
 fn test_resolve_common_script_by_file_decomp() {
     let ws = require_ws!(test_decomp_workspace());
 
@@ -63,7 +64,7 @@ fn test_resolve_common_script_by_file_decomp() {
 }
 
 #[test]
-#[ignore = "waiting on an upstream pokeplatinum fix to its map header music names"]
+#[ignore = "needs a built pokeplatinum fixture"]
 fn test_resolve_map_script_by_file_decomp() {
     let ws = require_ws!(test_decomp_workspace());
 
@@ -92,7 +93,7 @@ fn test_resolve_map_script_by_file_decomp() {
 }
 
 #[test]
-#[ignore = "waiting on an upstream pokeplatinum fix to its map header music names"]
+#[ignore = "needs a built pokeplatinum fixture"]
 fn test_resolve_level_script_by_file_decomp() {
     let ws = require_ws!(test_decomp_workspace());
 
@@ -120,7 +121,7 @@ fn test_resolve_level_script_by_file_decomp() {
 }
 
 #[test]
-#[ignore = "waiting on an upstream pokeplatinum fix to its map header music names"]
+#[ignore = "needs a built pokeplatinum fixture"]
 fn test_resolve_script_id_by_level_script_file_decomp_local() {
     let ws = require_ws!(test_decomp_workspace());
 
@@ -154,7 +155,7 @@ fn test_resolve_script_id_by_level_script_file_decomp_local() {
 }
 
 #[test]
-#[ignore = "waiting on an upstream pokeplatinum fix to its map header music names"]
+#[ignore = "needs a built pokeplatinum fixture"]
 fn test_resolve_script_id_by_level_script_file_decomp_common() {
     let ws = require_ws!(test_decomp_workspace());
 
@@ -182,7 +183,7 @@ fn test_resolve_script_id_by_level_script_file_decomp_common() {
 }
 
 #[test]
-#[ignore = "waiting on an upstream pokeplatinum fix to its map header music names"]
+#[ignore = "needs a built pokeplatinum fixture"]
 fn test_resolve_script_by_file_not_found_decomp() {
     let ws = require_ws!(test_decomp_workspace());
 
@@ -309,7 +310,7 @@ fn test_resolve_script_id_by_level_script_file_dspre() {
 }
 
 #[test]
-#[ignore = "waiting on an upstream pokeplatinum fix to its map header music names"]
+#[ignore = "needs a built pokeplatinum fixture"]
 fn test_old_vs_new_api_comparison() {
     let ws = require_ws!(test_decomp_workspace());
 
@@ -348,7 +349,7 @@ fn test_old_vs_new_api_comparison() {
 }
 
 #[test]
-#[ignore = "waiting on an upstream pokeplatinum fix to its map header music names"]
+#[ignore = "needs a built pokeplatinum fixture"]
 fn test_find_map_by_level_script_file_id_decomp() {
     let ws = require_ws!(test_decomp_workspace());
 
@@ -393,7 +394,7 @@ fn test_find_map_by_level_script_file_id_dspre() {
 }
 
 #[test]
-#[ignore = "waiting on an upstream pokeplatinum fix to its map header music names"]
+#[ignore = "needs a built pokeplatinum fixture"]
 fn test_multiple_maps_same_script_file() {
     let ws = require_ws!(test_decomp_workspace());
 

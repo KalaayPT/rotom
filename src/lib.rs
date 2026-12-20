@@ -1174,8 +1174,10 @@ mod tests {
             .expect("failed to create include/constants");
         fs::create_dir_all(root.join("res/field/scripts"))
             .expect("failed to create res/field/scripts");
-        fs::write(root.join("res/field/scripts/scripts.order"), "")
-            .expect("failed to write scripts.order");
+        fs::write(root.join("res/field/scripts.order"), "").expect("failed to write scripts.order");
+        let maps = root.join("build/res/field/maps");
+        fs::create_dir_all(&maps).expect("failed to create build/res/field/maps");
+        fs::write(maps.join("mapbuild.stamp"), "").expect("failed to write mapbuild.stamp");
     }
 
     #[test]
@@ -1774,12 +1776,12 @@ script Main #1:
             .collect::<Vec<_>>();
         order.push("scripts_common".to_string());
         fs::write(
-            temp_dir.join("res/field/scripts/scripts.order"),
+            temp_dir.join("res/field/scripts.order"),
             format!("{}\n", order.join("\n")),
         )
         .unwrap();
         fs::write(
-            temp_dir.join("res/field/scripts/scripts_common.rotom"),
+            temp_dir.join("res/field/scripts/common.rotom"),
             "script NewGame #2:\n    End\n",
         )
         .unwrap();

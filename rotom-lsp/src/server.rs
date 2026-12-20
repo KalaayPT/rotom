@@ -139,7 +139,7 @@ impl RotomServer {
         let file_name = path.file_name().and_then(|s| s.to_str());
         if matches!(
             file_name,
-            Some("rotom.toml" | "scripts.order" | "script_manager.c" | "fieldmap.c" | "arm9.bin")
+            Some("rotom.toml" | "scripts.order" | "fieldmap.c" | "arm9.bin")
         ) {
             return true;
         }
@@ -179,7 +179,7 @@ impl RotomServer {
         let watchers = [
             "**/rotom.toml",
             "**/scripts.order",
-            "**/src/{script_manager,fieldmap}.c",
+            "**/src/fieldmap.c",
             "**/arm9.bin",
             "**/.rotom/command_database/**/*.json",
             "**/include/**/*.{h,inc,json}",
@@ -1248,10 +1248,10 @@ mod tests {
             std::path::Path::new("/tmp/project/res/field/scripts/script_001.rotom")
         ));
         assert!(RotomServer::should_invalidate_project_state(
-            std::path::Path::new("/tmp/project/res/field/scripts/scripts.order")
+            std::path::Path::new("/tmp/project/res/field/scripts.order")
         ));
         assert!(RotomServer::should_invalidate_project_state(
-            std::path::Path::new("/tmp/project/src/script_manager.c")
+            std::path::Path::new("/tmp/project/include/constants/field/script_ranges.h")
         ));
         assert!(RotomServer::should_invalidate_project_state(
             std::path::Path::new("/tmp/project/arm9/arm9.bin")
@@ -1321,7 +1321,7 @@ mod tests {
             vec![
                 "**/rotom.toml",
                 "**/scripts.order",
-                "**/src/{script_manager,fieldmap}.c",
+                "**/src/fieldmap.c",
                 "**/arm9.bin",
                 "**/.rotom/command_database/**/*.json",
                 "**/include/**/*.{h,inc,json}",

@@ -1507,21 +1507,20 @@ mod tests {
         let root = dir.path();
         let global_root = root.join("res/field/scripts");
         fs::create_dir_all(&global_root).unwrap();
-        fs::create_dir_all(root.join("include/constants")).unwrap();
+        fs::create_dir_all(root.join("include/constants/field")).unwrap();
+        fs::create_dir_all(root.join("build/res/field/maps")).unwrap();
+        fs::write(root.join("build/res/field/maps/mapbuild.stamp"), "").unwrap();
         fs::create_dir_all(root.join("scripts")).unwrap();
+        let order_path = root.join("res/field/scripts.order");
         let mut order = (0..211)
             .map(|id| format!("scripts_unk_{id:04}"))
             .collect::<Vec<_>>();
         order.push("scripts_common".to_string());
         order.push("scripts_other".to_string());
-        fs::write(
-            global_root.join("scripts.order"),
-            format!("{}\n", order.join("\n")),
-        )
-        .unwrap();
-        let target = global_root.join("scripts_common.rotom");
+        fs::write(&order_path, format!("{}\n", order.join("\n"))).unwrap();
+        let target = global_root.join("common.rotom");
         fs::write(&target, "script NewGame #1:\n    End\n").unwrap();
-        let other = global_root.join("scripts_other.rotom");
+        let other = global_root.join("other.rotom");
         fs::write(&other, "script NewGame #1:\n    End\n").unwrap();
         let caller = root.join("scripts/caller.rotom");
         fs::write(
@@ -1548,16 +1547,15 @@ mod tests {
             .unwrap()
             .dependency_hashes;
         assert!(
-            caller_dependencies.contains_key(Path::new("src/script_manager.c")),
+            caller_dependencies.contains_key(Path::new("include/constants/field/script_ranges.h")),
             "{caller_dependencies:?}"
         );
-        fs::create_dir_all(root.join("src")).unwrap();
         let mut ranges = (0..29)
             .map(|index| format!("Entry({}, 0, 0)", 10_000 - index))
             .collect::<Vec<_>>();
         ranges.push("Entry(2000, 212, 213)".to_string());
         fs::write(
-            root.join("src/script_manager.c"),
+            root.join("include/constants/field/script_ranges.h"),
             format!("#define SCRIPT_RANGE_TABLE(Entry) {}\n", ranges.join(" ")),
         )
         .unwrap();
@@ -1565,11 +1563,7 @@ mod tests {
         fs::write(&other, "script NewGame #2:\n    End\n").unwrap();
         let fourth = compile_project(root, &config, false).unwrap();
         order.swap(211, 212);
-        fs::write(
-            global_root.join("scripts.order"),
-            format!("{}\n", order.join("\n")),
-        )
-        .unwrap();
+        fs::write(&order_path, format!("{}\n", order.join("\n"))).unwrap();
         let fifth = compile_project(root, &config, false).unwrap();
 
         assert_eq!(first.successes.len(), 2);
