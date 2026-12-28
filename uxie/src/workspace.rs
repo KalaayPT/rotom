@@ -1075,10 +1075,10 @@ impl Workspace {
 
         let (game, family) = Self::detect_decomp_game(&root);
 
-        // Platinum scripts include headers that only the build generates, and
-        // its archive indices exist only there.
-        if family == GameFamily::Platinum
-            && !root.join("build/res/field/maps/mapbuild.stamp").is_file()
+        // Platinum scripts include headers that only the build generates. The
+        // header table is written along with the last of them, just before the
+        // build compiles scripts, so rotom can run as part of a first build.
+        if family == GameFamily::Platinum && !root.join("build/res/field/maps/headers.h").is_file()
         {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::NotFound,
@@ -1317,10 +1317,11 @@ impl Workspace {
         }
 
         // 7. Load script/message index constants needed by global script table parsing.
-        // These files define symbols like `scripts_common`, `NARC_scr_seq_*`, and `NARC_msg_*`.
+        // These files define symbols like `NARC_scr_seq_*` and `NARC_msg_*`.
+        // Platinum's come from `scripts.order`, since its build only writes
+        // `scr_seq.naix` after compiling the scripts.
         let index_files = [
             root.join("include/script_manager.h"),
-            root.join("build/res/field/maps/scr_seq.naix"),
             root.join("files/fielddata/script/scr_seq.naix"),
             root.join("fielddata/script/scr_seq.naix"),
             root.join("files/msgdata/msg.naix"),
@@ -1332,22 +1333,10 @@ impl Workspace {
             }
         }
 
-        // 8. Platinum NARC index constants used as map header field values,
-        // from the `.naix` headers the build generates for each archive.
-        // Without these, `area_data_*`, `map_group_*`, `encounters_*`,
-        // `events_*` and the music IDs cannot be resolved and the whole header
-        // table fails to parse.
-        let built_narc_indices = [
-            root.join("build/res/field/area_data/area_data.naix"),
-            root.join("build/res/field/maps/map_matrix.naix"),
-            root.join("build/res/field/maps/pl_enc_data.naix"),
-            root.join("build/res/field/maps/zone_event.naix"),
-            root.join("build/res/sound/pl_sound_data.naix"),
-        ];
-        for index in built_narc_indices {
-            if index.exists() {
-                symbols.load_header(index)?;
-            }
+        // 8. Platinum's sound names, which only its build generates.
+        let sound_index = root.join("build/res/sound/pl_sound_data.naix");
+        if sound_index.exists() {
+            symbols.load_header(sound_index)?;
         }
 
         // 9. HGSS NARC index constants. HGSS has no `.order` lists; each
@@ -1637,10 +1626,10 @@ mod tests {
     }
 
     /// The build output a Platinum decomp needs before it opens.
-    fn write_platinum_build_stamp(root: &Path) {
+    fn write_platinum_build_output(root: &Path) {
         let maps = root.join("build/res/field/maps");
         fs::create_dir_all(&maps).unwrap();
-        fs::write(maps.join("mapbuild.stamp"), "").unwrap();
+        fs::write(maps.join("headers.h"), "").unwrap();
     }
 
     fn write_command_database_var_flag_fixture(root: &Path) -> PathBuf {
@@ -1801,7 +1790,7 @@ mod tests {
         std::fs::create_dir_all(root.join("include")).unwrap();
         std::fs::create_dir_all(root.join("res/field/maps/test_map")).unwrap();
         std::fs::create_dir_all(root.join("build/res/field/maps/locals")).unwrap();
-        write_platinum_build_stamp(root);
+        write_platinum_build_output(root);
 
         std::fs::write(root.join("res/field/scripts.order"), "scripts_test_map\n").unwrap();
         std::fs::write(
@@ -1982,7 +1971,7 @@ mod tests {
             .expect("an unbuilt Platinum decomp must not open");
         assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
 
-        write_platinum_build_stamp(root);
+        write_platinum_build_output(root);
         let ws = Workspace::open(root).unwrap();
 
         assert_eq!(ws.project_type, ProjectType::Decomp);
@@ -2002,7 +1991,7 @@ mod tests {
             "script_main\nscript_event\n",
         )
         .unwrap();
-        write_platinum_build_stamp(&root);
+        write_platinum_build_output(&root);
 
         let ws = Workspace::open(&root).unwrap();
 
@@ -2166,7 +2155,7 @@ mod tests {
 
         fs::create_dir_all(root.join("include/constants")).unwrap();
         fs::create_dir_all(root.join("res/field")).unwrap();
-        write_platinum_build_stamp(root);
+        write_platinum_build_output(root);
 
         let mut order_file = fs::File::create(root.join("res/field/scripts.order")).unwrap();
         writeln!(order_file, "script_main").unwrap();
@@ -2185,7 +2174,7 @@ mod tests {
 
         fs::create_dir_all(root.join("include/constants")).unwrap();
         fs::create_dir_all(root.join("res/text")).unwrap();
-        write_platinum_build_stamp(root);
+        write_platinum_build_output(root);
         fs::write(
             root.join("res/text/location_names.json"),
             r#"{"messages":[{"ja_JP":"jp_only_location"}]}"#,
@@ -2206,7 +2195,7 @@ mod tests {
 
         fs::create_dir_all(root.join("include/constants")).unwrap();
         fs::create_dir_all(root.join("res/text")).unwrap();
-        write_platinum_build_stamp(root);
+        write_platinum_build_output(root);
         fs::write(
             root.join("res/text/location_names.json"),
             r#"{"messages":[{"id":"LOCATION_ONLY_ID"}]}"#,
@@ -2456,7 +2445,7 @@ mod tests {
         fs::create_dir_all(root.join("include/constants")).unwrap();
         fs::create_dir_all(root.join("res/field")).unwrap();
         fs::write(root.join("res/field/scripts.order"), "script_main\n").unwrap();
-        write_platinum_build_stamp(&root);
+        write_platinum_build_output(&root);
 
         let ws = Workspace::open(&root).unwrap();
 
@@ -2690,7 +2679,7 @@ mod tests {
         let root = dir.path();
 
         fs::create_dir_all(root.join("include/constants")).unwrap();
-        write_platinum_build_stamp(root);
+        write_platinum_build_output(root);
 
         let ws = Workspace::open(root).unwrap();
         let hardcoded = GlobalScriptTable::platinum_hardcoded();
@@ -2705,7 +2694,7 @@ mod tests {
         let root = dir.path();
 
         fs::create_dir_all(root.join("include/constants/field")).unwrap();
-        write_platinum_build_stamp(root);
+        write_platinum_build_output(root);
 
         let mut script_ranges =
             fs::File::create(root.join("include/constants/field/script_ranges.h")).unwrap();

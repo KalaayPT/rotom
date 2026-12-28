@@ -15,7 +15,8 @@ use super::dspre_db_migration::{
     find_local_scrcmd_v1_path,
 };
 use super::error::{
-    CurrentDirectorySnafu, DownloadDatabaseSnafu, IoSnafu, Result, SerializeConfigSnafu, StdIoSnafu,
+    CurrentDirectorySnafu, DownloadDatabaseSnafu, IoSnafu, PatchBuildSnafu, Result,
+    SerializeConfigSnafu, StdIoSnafu,
 };
 
 pub const LATEST_COMMAND_DATABASE_URL: &str = "https://github.com/DS-Pokemon-Rom-Editor/scrcmd-database/releases/latest/download/db-latest.zip";
@@ -23,6 +24,7 @@ pub const LATEST_COMMAND_DATABASE_URL: &str = "https://github.com/DS-Pokemon-Rom
 const ROTOM_DIR: &str = ".rotom";
 const COMMAND_DATABASE_DIR: &str = ".rotom/command_database";
 const STATUS_DIR: &str = ".rotom/status";
+const PLATINUM_PATCH_PATH: &str = ".rotom/pokeplatinum.patch";
 pub(crate) const EMBEDDED_COMMAND_DATABASE_ZIP: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/embedded-command-database.zip"));
 
@@ -30,6 +32,8 @@ pub(crate) const EMBEDDED_COMMAND_DATABASE_ZIP: &[u8] =
 pub struct InitReport {
     pub used_embedded_database: bool,
     pub reused_paths: Vec<&'static str>,
+    /// Whether init changed pokeplatinum's build to compile rotom scripts.
+    pub patched_build: bool,
     pub convertible_files_detected: usize,
     pub converted_files: usize,
 }
@@ -52,7 +56,8 @@ struct WorkspaceInfo {
 }
 
 /// Initialize a Rotom project under `root`, downloading or embedding the command database,
-/// writing `rotom.toml`, and optionally converting legacy scripts when `options.interactive`.
+/// writing `rotom.toml`, changing pokeplatinum's build to compile rotom scripts, and
+/// optionally converting legacy scripts when `options.interactive`.
 #[allow(clippy::too_many_lines)]
 pub fn run_init(root: Option<PathBuf>, options: InitOptions) -> Result<InitReport> {
     let InitOptions {
@@ -151,15 +156,51 @@ pub fn run_init(root: Option<PathBuf>, options: InitOptions) -> Result<InitRepor
     }
 
     let config = load_config(&root)?;
+    let patched_build = matches!(workspace.project_type, ProjectTypeConfig::Decomp)
+        && workspace.game_family == Some(GameFamily::Platinum)
+        && patch_platinum_build(&root)?;
     let (convertible_files_detected, converted_files) =
         maybe_convert_existing_sources(&root, &config, interactive)?;
 
     Ok(InitReport {
         used_embedded_database,
         reused_paths,
+        patched_build,
         convertible_files_detected,
         converted_files,
     })
+}
+
+/// Change pokeplatinum's build files so its build compiles rotom scripts.
+///
+/// The patch is also saved to [`PLATINUM_PATCH_PATH`], so it can be applied by
+/// hand or undone. Returns `false` when the build already uses rotom.
+fn patch_platinum_build(root: &Path) -> Result<bool> {
+    let maps_build = root.join("res/field/maps/meson.build");
+    if fs::read_to_string(&maps_build).is_ok_and(|build| build.contains("find_program('rotom')")) {
+        return Ok(false);
+    }
+
+    let patch = root.join(PLATINUM_PATCH_PATH);
+    fs::write(&patch, include_str!("../../patches/pokeplatinum.patch")).context(IoSnafu {
+        action: "Failed to write",
+        path: patch,
+    })?;
+    let output = std::process::Command::new("git")
+        .args(["apply", PLATINUM_PATCH_PATH])
+        .current_dir(root)
+        .output()
+        .context(StdIoSnafu {
+            action: "Failed to run git, which rotom needs to change pokeplatinum's build files. Install git and run `rotom init` again",
+        })?;
+    if !output.status.success() {
+        return PatchBuildSnafu {
+            details: String::from_utf8_lossy(&output.stderr).trim_end(),
+            patch: PLATINUM_PATCH_PATH,
+        }
+        .fail();
+    }
+    Ok(true)
 }
 
 /// Returns the platform-appropriate directory for rotom's user-level data.

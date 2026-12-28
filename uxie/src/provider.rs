@@ -255,14 +255,31 @@ impl DecompProvider {
         })?;
         let parsed = crate::map_header::parse_map_headers_from_c(&content);
 
+        // Platinum's build generates the `area_data_*`, `map_group_*`,
+        // `encounters_*` and `events_*` names its header fields use. They are
+        // loaded only here because scripts don't use them, and the same build
+        // step that compiles scripts also writes most of these files.
+        let mut symbols = self.symbols.clone();
+        for index in [
+            "area_data/area_data.naix",
+            "maps/map_matrix.naix",
+            "maps/pl_enc_data.naix",
+            "maps/zone_event.naix",
+        ] {
+            let index = self.root.join("build/res/field").join(index);
+            if index.exists() {
+                symbols.load_header(index)?;
+            }
+        }
+
         let mut headers = Vec::new();
         for p in parsed {
             let header = match self.family {
                 GameFamily::HGSS => {
-                    MapHeader::HGSS(crate::map_header::parsed_to_hgss_header(&p, &self.symbols)?)
+                    MapHeader::HGSS(crate::map_header::parsed_to_hgss_header(&p, &symbols)?)
                 }
                 GameFamily::DP | GameFamily::Platinum => {
-                    MapHeader::Pt(crate::map_header::parsed_to_pt_header(&p, &self.symbols)?)
+                    MapHeader::Pt(crate::map_header::parsed_to_pt_header(&p, &symbols)?)
                 }
             };
             headers.push(header);

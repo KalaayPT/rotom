@@ -59,61 +59,24 @@ up the project automatically if you have the rotom extension installed and `roto
 > If at all possible, please try to update your pokeplatinum fork to the latest version.
 > Some commands may not work correctly with older versions, as they have been renamed or updated.
 
-Run this in the project root:
+Build the project once with `make`, then run this in the project root:
 
 ```bash
 rotom init
 rotom convert
 ```
 
-`rotom init` detects the project type and downloads the command database.
+`rotom init` detects the project type, downloads the command database, and changes
+a few of pokeplatinum's build files so that `make` compiles `.rotom` scripts too.
+If your fork changed the same lines, it tells you how to apply the changes by hand.
 `rotom convert` translates all `.s` scripts to `.rotom` and backs up the originals
 under `.rotom/backups/`.
 
-Then replace `res/field/scripts/meson.build` so Meson runs `rotom compile` before
-packing `scr_seq.narc`:
+After that, run `make` as normal. `rotom` has to be on the `PATH` of everyone who
+builds the project.
 
-```meson
-rotom_exe = find_program('rotom', required: true)
-
-rotom_compile = custom_target('rotom_compile',
-    output: 'rotom_compile.stamp',
-    command: [
-        'sh', '-c',
-        'cd "@0@" && "@1@" compile && touch "@2@/rotom_compile.stamp"'.format(
-            meson.project_source_root(),
-            rotom_exe.full_path(),
-            meson.current_build_dir(),
-        ),
-    ],
-    build_always_stale: true,
-)
-
-scr_seq_narc = custom_target('scr_seq.narc',
-    output: ['scr_seq.narc', 'scr_seq.naix'],
-    depends: rotom_compile,
-    command: [
-        nitroarc_exe,
-        '--create',
-        '--index',
-        '--files-from', files('scripts.order'),
-        '--file', '@OUTPUT0@',
-        '@PRIVATE_DIR@',
-    ],
-)
-
-nitrofs_files += scr_seq_narc
-naix_headers += scr_seq_narc[1]
-```
-
-Reconfigure Meson once so it reads the replacement build file:
-
-```bash
-subprojects/meson-1.10.0/meson.py setup --reconfigure build
-```
-
-After that, run `make` as normal. Ninja will call `rotom compile` and pack the
-script NARC.
+If you use git, commit `.rotom/command_database` along with `rotom.toml`, the scripts
+and the changed build files. A fresh clone can't be built without it.
 
 ### hg-engine Projects
 

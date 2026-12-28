@@ -71,6 +71,7 @@ pub fn compile_batch(
     crate::BatchCompileResult {
         successes,
         failures,
+        inputs: Vec::new(),
     }
 }
 

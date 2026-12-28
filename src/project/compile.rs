@@ -320,7 +320,35 @@ pub fn compile_project(
     Ok(BatchCompileResult {
         successes,
         failures,
+        inputs: collect_project_inputs(root, config, &session),
     })
+}
+
+/// List the files a compile of the whole project depends on: its config, command
+/// database and shared headers, and every script with its own dependencies.
+///
+/// Paths are sorted, and relative to `root` unless they are outside it.
+fn collect_project_inputs(
+    root: &Path,
+    config: &RotomConfig,
+    session: &CompileSession,
+) -> Vec<PathBuf> {
+    let shared = session.project.project_constants().shared_file_paths();
+    let mut inputs: std::collections::BTreeSet<_> = config
+        .database_file(root)
+        .into_iter()
+        .chain(shared)
+        .map(|path| relative_project_path(root, &path).unwrap_or(path))
+        .collect();
+    inputs.insert(PathBuf::from("rotom.toml"));
+    for (source, entry) in &session.state.entries {
+        inputs.insert(source.clone());
+        inputs.extend(entry.dependency_hashes.keys().cloned());
+    }
+    // Compile state also tracks files that don't exist, in case they appear.
+    // Ninja would rebuild every time because of them.
+    inputs.retain(|path| root.join(path).exists());
+    inputs.into_iter().collect()
 }
 
 /// Clone the constant database for a script file, discover its include-file
@@ -696,6 +724,10 @@ fn collect_project_compile_work(
 
         for input in files {
             let output = if workspace.is_platinum_decomp() {
+                // The decomp's build assembles these itself.
+                if input.extension().is_some_and(|extension| extension == "s") {
+                    continue;
+                }
                 // Map folders also hold JSON files that are not scripts.
                 let Some(name) = workspace.script_name(&input) else {
                     continue;
@@ -1519,7 +1551,7 @@ mod tests {
         fs::create_dir_all(&global_root).unwrap();
         fs::create_dir_all(root.join("include/constants/field")).unwrap();
         fs::create_dir_all(root.join("build/res/field/maps")).unwrap();
-        fs::write(root.join("build/res/field/maps/mapbuild.stamp"), "").unwrap();
+        fs::write(root.join("build/res/field/maps/headers.h"), "").unwrap();
         fs::create_dir_all(root.join("scripts")).unwrap();
         let order_path = root.join("res/field/scripts.order");
         let mut order = (0..211)
@@ -1785,15 +1817,18 @@ mod tests {
     fn compile_project_compiles_s_files_with_required_local_includes() {
         let dir = tempdir().unwrap();
         let root = dir.path();
-        write_test_decomp_project(root);
-        let source_root = root.join("res/field/scripts");
+        // HGSS, since pokeplatinum's own build assembles `.s` files.
+        let source_root = root.join("files/fielddata/script/scr_seq");
+        fs::create_dir_all(&source_root).unwrap();
         fs::write(
-            source_root.join("test.s"),
+            source_root.join("scr_seq_0001.s"),
             "#define LOCAL_CONST 1\n#define LOCAL_ALIAS LOCAL_CONST\n\n    ScriptEntry Test\n    ScriptEntryEnd\n\nTest:\n    End\n",
         )
         .unwrap();
 
-        let config = decomp_project_config();
+        let mut config = decomp_project_config();
+        config.paths.source_roots = vec!["files/fielddata/script/scr_seq".to_string()];
+        config.paths.binary_roots = config.paths.source_roots.clone();
 
         let result = compile_project(root, &config, false).unwrap();
 

@@ -10,10 +10,46 @@ use super::convert::{ConvertOptions, ConvertReport, convert_project};
 use super::error::{CurrentDirectorySnafu, IoSnafu, ProjectError, Result};
 use super::init::{InitOptions, InitReport, run_init};
 
-pub fn compile_mode(force: bool) -> Result<BatchCompileResult> {
+/// Compile the project that contains the current directory.
+///
+/// `force` rebuilds unchanged files too. `depfile` is where to write the
+/// project's dependencies for a build system.
+pub fn compile_mode(force: bool, depfile: Option<&Path>) -> Result<BatchCompileResult> {
     let root = resolve_project_root(None)?;
     let config = load_config(&root)?;
-    compile_project(&root, &config, force)
+    let result = compile_project(&root, &config, force)?;
+    if let Some(depfile) = depfile {
+        write_depfile(depfile, &root, &result.inputs)?;
+    }
+    Ok(result)
+}
+
+/// Write `inputs`, which are relative to `root`, to `path` as a make rule.
+///
+/// Inputs below the current directory stay relative to it. Ninja runs commands
+/// in the build directory and only sees that a header is one it generates when
+/// the path matches its own.
+fn write_depfile(path: &Path, root: &Path, inputs: &[PathBuf]) -> Result<()> {
+    let current_dir = std::env::current_dir().context(CurrentDirectorySnafu)?;
+    let escape = |path: &Path| {
+        path.to_string_lossy()
+            .replace('\\', "/")
+            .replace('$', "$$")
+            .replace('#', "\\#")
+            .replace(' ', "\\ ")
+    };
+
+    let mut rule = format!("{}:", escape(path));
+    for input in inputs {
+        let input = root.join(input);
+        rule.push_str(" \\\n ");
+        rule.push_str(&escape(input.strip_prefix(&current_dir).unwrap_or(&input)));
+    }
+    rule.push('\n');
+    std::fs::write(path, rule).context(IoSnafu {
+        action: "Failed to write",
+        path,
+    })
 }
 
 pub fn decompile_mode(files: &[PathBuf]) -> Result<BatchDecompileResult> {

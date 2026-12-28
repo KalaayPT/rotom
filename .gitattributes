@@ -1,0 +1,2 @@
+# git apply needs the original line endings, also in Windows builds.
+*.patch -text

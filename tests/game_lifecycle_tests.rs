@@ -469,6 +469,74 @@ fn test_lifecycle_platinum_decomp() {
     verify_compiled_binaries(&project.join(PLATINUM_BINARY_ROOT), &expected, None);
 }
 
+/// Pokeplatinum: init (patches the build) → convert → build from scratch with
+/// pokeplatinum's own build system → compare with the unmodified fixture's build.
+///
+/// Then move every object in one map's events and build again. Scripts name
+/// objects, so the build has to notice that the script needs a recompile.
+#[test]
+fn test_platinum_decomp_builds_after_conversion() {
+    const MAPS: &str = "build/res/field/maps";
+
+    ensure_decomp_fixtures();
+    let fixture = fixture_root().join("decomp/pokeplatinum");
+    let project = persistent_test_dir("build_platinum_decomp");
+    copy_fixture(&fixture, &project);
+    run_rotom(&["init", "--non-interactive"], &project).expect("init failed");
+    run_rotom(&["convert", "--non-interactive"], &project).expect("conversion failed");
+
+    // Meson finds rotom through PATH.
+    let rotom_dir = Path::new(env!("CARGO_BIN_EXE_rotom")).parent().unwrap();
+    let mut path = std::ffi::OsString::from(rotom_dir);
+    path.push(":");
+    path.push(std::env::var_os("PATH").unwrap_or_default());
+    let run = |command: &[&str]| {
+        let output = Command::new(command[0])
+            .args(&command[1..])
+            .current_dir(&project)
+            .env("PATH", &path)
+            .output()
+            .unwrap_or_else(|error| panic!("Failed to run {command:?}: {error}"));
+        assert!(
+            output.status.success(),
+            "{command:?} failed:\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    let build_maps = || run(&["ninja", "-C", "build", "res/field/maps/mapbuild.stamp"]);
+
+    std::fs::remove_dir_all(project.join("build")).expect("remove build failed");
+    run(&["make", "build/build.ninja"]);
+    build_maps();
+    for file in ["scr_seq.narc", "headers.h", "zone_event.narc"] {
+        assert!(
+            std::fs::read(project.join(MAPS).join(file)).unwrap()
+                == std::fs::read(fixture.join(MAPS).join(file)).unwrap(),
+            "{file} differs from the unmodified build"
+        );
+    }
+
+    let events_path = project.join("res/field/maps/twinleaf_town/events.json");
+    let script_path = project.join(MAPS).join("scripts.p/scripts_twinleaf_town");
+    let old_script = std::fs::read(&script_path).unwrap();
+    let mut events: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&events_path).unwrap()).unwrap();
+    events["object_events"].as_array_mut().unwrap().reverse();
+    std::fs::write(&events_path, events.to_string()).unwrap();
+    build_maps();
+    let built_script = std::fs::read(&script_path).unwrap();
+    assert!(
+        built_script != old_script,
+        "the build did not recompile the script after its map's events changed"
+    );
+    run_rotom(&["compile", "--force"], &project).expect("compilation failed");
+    assert!(
+        std::fs::read(&script_path).unwrap() == built_script,
+        "the build compiled the script with outdated constants"
+    );
+}
+
 /// Pokeheartgold: init → convert (.s → .rotom/.json) → compile → verify hashes.
 ///
 /// Binary output: `.bin` files alongside source in `files/fielddata/script/scr_seq/`.

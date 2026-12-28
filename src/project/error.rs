@@ -32,6 +32,15 @@ pub enum ProjectError {
     #[snafu(display("Failed to serialize rotom.toml: {source}"))]
     SerializeConfig { source: toml::ser::Error },
 
+    #[snafu(display(
+        "rotom's change to pokeplatinum's build files could not be applied, so `make` would not compile .rotom scripts:\n{details}\n\
+         Run `git apply --3way {patch}` in the project, resolve the conflicts, then run `rotom init` again"
+    ))]
+    PatchBuild {
+        details: String,
+        patch: &'static str,
+    },
+
     #[snafu(display("Failed to serialize JSON: {source}"))]
     SerializeJson { source: serde_json::Error },
 
@@ -47,7 +56,10 @@ pub enum ProjectError {
     #[snafu(display("rotom.toml is missing [workspace].game_family for decomp project mode"))]
     MissingGameFamily,
 
-    #[snafu(display("No supported project source files were found"))]
+    #[snafu(display(
+        "No scripts to compile were found under the source_roots in rotom.toml. \
+         Run `rotom convert` to convert existing sources, or `rotom decompile` to create them from binaries"
+    ))]
     NoProjectSourceFiles,
 
     #[snafu(display("No project binary files were found"))]

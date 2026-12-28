@@ -1,0 +1,276 @@
+diff --git a/Makefile b/Makefile
+index b80d33b27af98d13359a040f4816816ebd25e93b..c9a5e6034b47e97dcb4e49b6f7230f035622eab6 100644
+--- a/Makefile
++++ b/Makefile
+@@ -110,7 +110,9 @@ logging: setup_logging rom
+ check: rom
+ 	$(MESON) test -C $(BUILD)
+ 
++# rotom scripts can add text, so compile them before the text archive is packed.
+ rom: $(BUILD)/build.ninja
++	$(NINJA) -C $(BUILD) res/field/maps/mapbuild.stamp
+ 	$(NINJA) -C $(BUILD) pokeplatinum.us.nds
+ 
+ format: $(BUILD)/build.ninja
+diff --git a/res/field/maps/meson.build b/res/field/maps/meson.build
+index 1319d76bd7cbae7ec592a9150ff1afd4a5fe3225..c1b6812f2c50bb01138322232882589202a65915 100644
+--- a/res/field/maps/meson.build
++++ b/res/field/maps/meson.build
+@@ -74,6 +74,7 @@ mapgen = custom_target('mapgen',
+         '-E', enumproc_exe,
+         '-P', mapproc_exe,
+         '-S', make_script_bin_sh,
++        '-r', find_program('rotom'),
+         '-s', scripts_order,
+         '-C', encounterproc_exe,
+         '-c', encounters_order,
+diff --git a/tools/dataproc/src/maps/generator.c b/tools/dataproc/src/maps/generator.c
+index f63f9dfcd1b59d8871a04253331fcbc1dcf73001..8a2a9f5c89a2a290ec62304a372071afe6d36708 100644
+--- a/tools/dataproc/src/maps/generator.c
++++ b/tools/dataproc/src/maps/generator.c
+@@ -29,6 +29,7 @@ static const char *nitroarcPath       = NULL;
+ static const char *enumprocPath       = NULL;
+ static const char *mapprocPath        = NULL;
+ static const char *scriptMakerPath    = NULL;
++static const char *rotomPath          = NULL;
+ static const char *scriptOrderPath    = NULL;
+ static const char *encounterprocPath  = NULL;
+ static const char *encounterOrderPath = NULL;
+@@ -48,6 +49,7 @@ static Driver driver = {
+         OPTION_VALUE('E', "ENUMPROC",        &enumprocPath,       "Path to the enumproc program."),
+         OPTION_VALUE('P', "MAPPROC",         &mapprocPath,        "Path to the mapproc program."),
+         OPTION_VALUE('S', "SCRIPT_MAKER",    &scriptMakerPath,    "Path to the script-maker program."),
++        OPTION_VALUE('r', "ROTOM",           &rotomPath,          "Path to the rotom program."),
+         OPTION_VALUE('s', "SCRIPT_ORDER",    &scriptOrderPath,    "Path to the script-order file."),
+         OPTION_VALUE('C', "ENCOUNTERPROC",   &encounterprocPath,  "Path to the encounterproc program."),
+         OPTION_VALUE('c', "ENCOUNTER_ORDER", &encounterOrderPath, "Path to the encounter-order file."),
+@@ -109,6 +111,16 @@ static const BuildRule rScriptMaker = {
+     .deps        = true,
+ };
+ 
++// rotom loads the whole project to compile a script, so it compiles all of them in one run.
++static const BuildRule rRotom = {
++    .name        = "rotom",
++    .command     = "$rotom compile --depfile $builddir/rotom.d",
++    .description = "Compiling rotom scripts...",
++    .depfile     = "$builddir/rotom.d",
++    .deps        = true,
++    .restat      = true,
++};
++
+ static const BuildRule rNARCPacker = {
+     .name        = "narc",
+     .command     = "$nitroarc -c $narcflags -f $out $in",
+@@ -186,6 +198,16 @@ static char *packdirScripts    = NULL;
+ static char *packdirEncounters = NULL;
+ static char *makerFlags        = NULL;
+ static char *outEventsArchive  = NULL;
++static Buffer rotomOutputs     = { 0 }; // T = char*
++
++static void AddRotomScript(const char *source, const char *outPrefix, const char *name)
++{
++    struct stat stbuf;
++    if (stat(source, &stbuf) != 0) return;
++
++    int stemLen = (int)strcspn(name, ".");
++    Buffer_Push(&rotomOutputs, char*, String_Format("%s/%s%.*s", packdirScripts, outPrefix, stemLen, name));
++}
+ 
+ static void ProcMapEvents(FILE *build, Buffer *globalScriptLabels, const char **implicitOutputs)
+ {
+@@ -277,6 +299,13 @@ static void ProcMapDir(FILE *build, Entry *entry, Buffer *scriptOutputs, Buffer
+         Buffer_Push(scriptOutputs, char*, outInit);
+     }
+ 
++    char *pathRotom    = String_Format("%s/scripts.rotom", pathMapdir);
++    char *pathInitJson = String_Format("%s/init.json",     pathMapdir);
++    AddRotomScript(pathRotom,    "scripts_",      entry->stem);
++    AddRotomScript(pathInitJson, "scripts_init_", entry->stem);
++    free(pathRotom);
++    free(pathInitJson);
++
+     Deps_Add(pathMapdir);
+ 
+     free(pathScript);
+@@ -302,6 +331,8 @@ static void ProcGlobalScripts(FILE *build, Buffer *outputs)
+     for (struct dirent *entry; (entry = readdir(dir));) {
+         if (String_EndsWith(entry->d_name, ".s")) {
+             Buffer_Push(&scriptFiles, char*, String_Dupe(entry->d_name));
++        } else if (String_EndsWith(entry->d_name, ".rotom") || String_EndsWith(entry->d_name, ".json")) {
++            AddRotomScript(globalScriptsDir, "scripts_", entry->d_name);
+         }
+     }
+ 
+@@ -332,6 +363,30 @@ static void ProcGlobalScripts(FILE *build, Buffer *outputs)
+     if (closedir(dir) != 0) Driver_Fail("cannot close directory '%s': %s", globalScriptsDir, strerror(errno));
+ }
+ 
++static void ProcRotomScripts(FILE *build, Buffer *scriptOutputs)
++{
++    if (rotomOutputs.size == 0) return;
++
++    // readdir() has no fixed order.
++    qsort(rotomOutputs.data, Buffer_Count(&rotomOutputs, char*), sizeof(char*), SortStrings);
++    Buffer_Append(scriptOutputs, rotomOutputs.data, rotomOutputs.size);
++    Buffer_Push(&rotomOutputs, char*, NULL);
++
++    BUILD_EDGE(build,
++        .rule           = &rRotom,
++        .outputs        = rotomOutputs.data,
++        .implicitInputs = BUILD_PATHS(rotomPath),
++
++        // rotom also reads the encounter archive's index.
++        .orderOnly = BUILD_PATHS(
++            outEventsArchive,
++            Driver_Keep(String_Format("%s/pl_enc_data.narc", CLI_OutputDir()))
++        ),
++    );
++
++    free(rotomOutputs.data); // members are freed with scriptOutputs
++}
++
+ static void PackArchive(FILE *build, Buffer *outputs, const char *packdir, const char *orderPath, const char *name)
+ {
+     char *qOrder    = Driver_Keep(Build_QuoteValue(orderPath));
+@@ -428,6 +483,12 @@ static Buffer ScanGlobalScriptLabels(FILE *build)
+         char *outputPath = String_Format("%s/%s.h", CLI_OutputDir(), curr->file);
+         char *offset     = String_Format("%d", curr->offset);
+ 
++        struct stat stbuf;
++        if (stat(inputPath, &stbuf) != 0) {
++            free(inputPath);
++            inputPath = String_Format("%s/%s.rotom", globalScriptsDir, curr->file + strlen("scripts_"));
++        }
++
+         BUILD_EDGE(build,
+             .rule = &rLabelScanner,
+             .vars = BUILD_VARS(BUILD_VAR("offset", offset)),
+@@ -490,6 +551,7 @@ int main(int argc, char **argv)
+ 
+     Build_Bind(build, "builddir",      CLI_OutputDir());
+     Build_Bind(build, "scriptmaker",   Driver_Keep(Build_QuoteValue(scriptMakerPath)));
++    Build_Bind(build, "rotom",         Driver_Keep(Build_QuoteValue(rotomPath)));
+     Build_Bind(build, "nitroarc",      Driver_Keep(Build_QuoteValue(nitroarcPath)));
+     Build_Bind(build, "enumproc",      Driver_Keep(Build_QuoteValue(enumprocPath)));
+     Build_Bind(build, "mapproc",       Driver_Keep(Build_QuoteValue(mapprocPath)));
+@@ -498,6 +560,7 @@ int main(int argc, char **argv)
+     Build_Bind(build, "encdir",        Driver_Keep(Build_QuoteValue(packdirEncounters)));
+     Build_Bind(build, "labelscanner",  Driver_Keep(Build_QuoteValue(labelScannerPath)));
+     Build_Rule(build, &rScriptMaker);
++    Build_Rule(build, &rRotom);
+     Build_Rule(build, &rNARCPacker);
+     Build_Rule(build, &rMapproc);
+     Build_Rule(build, &rEncounters);
+@@ -529,6 +592,7 @@ int main(int argc, char **argv)
+ 
+     ProcMapEvents(build, &globalScriptLabels, eventLocals.data);
+     ProcGlobalScripts(build, &scriptOutputs);
++    ProcRotomScripts(build, &scriptOutputs);
+     PackArchive(build, &scriptOutputs, packdirScripts, scriptOrderPath, "scr_seq");
+     PackArchive(build, &encounterOutputs, packdirEncounters, encounterOrderPath, "pl_enc_data");
+     PackZukan(build, &zukanInputs);
+diff --git a/tools/dataproc/src/maps/mapproc.c b/tools/dataproc/src/maps/mapproc.c
+index 8257056675c1910d6cd1aea5531a600e9066a987..3f71dfc024fc687707c9517bd20e0d33758933c1 100644
+--- a/tools/dataproc/src/maps/mapproc.c
++++ b/tools/dataproc/src/maps/mapproc.c
+@@ -774,7 +774,7 @@ static void ProcHeader(Entry *entry, bool hasEncounters, bool hasScripts, bool h
+     free(encounters);
+ }
+ 
+-static regex_t sScriptEntry, sScriptEntryEnd, sScriptEntryAny;
++static regex_t sScriptEntry, sScriptEntryEnd, sScriptEntryAny, sRotomEntry;
+ 
+ static void CompileRegex(regex_t *re, const char *pattern)
+ {
+@@ -791,6 +791,8 @@ static void SetupScriptEntryPatterns(void)
+     CompileRegex(&sScriptEntry,    "^[[:space:]]*ScriptEntry[[:space:]]+([A-Za-z_][A-Za-z0-9_]*)");
+     CompileRegex(&sScriptEntryEnd, "^[[:space:]]*ScriptEntryEnd([^A-Za-z0-9_]|$)");
+     CompileRegex(&sScriptEntryAny, "^[[:space:]]*ScriptEntry");
++    CompileRegex(&sRotomEntry,     "^[[:space:]]*script[[:space:]]+([A-Za-z_][A-Za-z0-9_]*)[[:space:]]+"
++                                   "#[[:space:]]*\\[?[[:space:]]*([0-9]+)([^A-Za-z0-9_]|$)");
+ }
+ 
+ static void ScanLocalScriptLabels(const char *filename)
+@@ -806,7 +808,21 @@ static void ScanLocalScriptLabels(const char *filename)
+         lineNum++;
+         line[strcspn(line, "\r\n")] = '\0';
+ 
+-        regmatch_t match[2];
++        regmatch_t match[3];
++        if (regexec(&sRotomEntry, line, NELEMS(match), match, 0) == 0) {
++            char  *name  = String_Format("%.*s", (int)(match[1].rm_eo - match[1].rm_so), line + match[1].rm_so);
++            size_t count = Buffer_Count(&sLocalScriptLabels, dp_symbol);
++
++            // A script with several slots is known by its first one.
++            if (count > 0 && strcmp(Buffer_At(&sLocalScriptLabels, dp_symbol, count - 1).name, name) == 0) {
++                free(name);
++            } else {
++                Buffer_Push(&sLocalScriptLabels, dp_symbol, .value = atol(line + match[2].rm_so), .name = name);
++            }
++
++            continue;
++        }
++
+         if (regexec(&sScriptEntryEnd, line, 0, NULL, 0) == 0) break;
+         if (regexec(&sScriptEntry, line, NELEMS(match), match, 0) == 0) {
+             char *name = String_Format("%.*s", (int)(match[1].rm_eo - match[1].rm_so), line + match[1].rm_so);
+@@ -845,6 +861,18 @@ static void ProcEntry(Entry *entry)
+     bool hasInit       = stat(initScriptsFilename, &stbuf) == 0;
+     bool hasEvents     = stat(eventsFilename, &stbuf) == 0;
+ 
++    if (!hasScripts) {
++        free(scriptsFilename);
++        scriptsFilename = String_Format("%s/%s/scripts.rotom", baseDir, entry->stem);
++        hasScripts      = stat(scriptsFilename, &stbuf) == 0;
++    }
++
++    if (!hasInit) {
++        free(initScriptsFilename);
++        initScriptsFilename = String_Format("%s/%s/init.json", baseDir, entry->stem);
++        hasInit             = stat(initScriptsFilename, &stbuf) == 0;
++    }
++
+     if (hasEvents) {
+         if (hasScripts) ScanLocalScriptLabels(scriptsFilename);
+ 
+@@ -1132,6 +1160,7 @@ int main(int argc, char **argv)
+     regfree(&sScriptEntry);
+     regfree(&sScriptEntryEnd);
+     regfree(&sScriptEntryAny);
++    regfree(&sRotomEntry);
+     free(sGlobalScriptLabels.data);
+     free(sObjects.data);
+     free(sObjectsBase.data);
+diff --git a/tools/scripts/labelscan.py b/tools/scripts/labelscan.py
+index 0711377924304d8f0e81fc213dfb8966f665714c..d3ec7f51955673dcb716957f8e1757f4b4ccdc11 100755
+--- a/tools/scripts/labelscan.py
++++ b/tools/scripts/labelscan.py
+@@ -12,6 +12,7 @@ class Arguments(argparse.Namespace):
+ 
+ 
+ PATTERN_SCRIPT_ENTRY = re.compile(r"^\s*ScriptEntry\s+(?P<label>\w+)")
++PATTERN_ROTOM_ENTRY = re.compile(r"^\s*script\s+(?P<label>\w+)\s+#\s*\[?\s*(?P<slot>\d+)\b")
+ PATTERN_SCRIPT_END = re.compile(r"^\s*ScriptEntryEnd\b")
+ 
+ ARGPARSER = argparse.ArgumentParser()
+@@ -36,6 +37,7 @@ with open(args.infile, "r", encoding="utf-8") as ifp:
+     lines.append("")
+ 
+     i = 0
++    rotom_label = ""
+     for line in ifp:
+         if PATTERN_SCRIPT_END.match(line):
+             break
+@@ -46,6 +48,12 @@ with open(args.infile, "r", encoding="utf-8") as ifp:
+             lines.append(f"#define {label} {i + args.offset}")
+             i += 1
+ 
++        # A rotom script with several slots is defined as its first one.
++        m = PATTERN_ROTOM_ENTRY.match(line)
++        if m and m["label"] != rotom_label:
++            rotom_label = m["label"]
++            lines.append(f"#define {rotom_label} {int(m['slot']) - 1 + args.offset}")
++
+     lines.append("")
+     lines.append(f"#endif // {guard}")
+     lines.append("") # Trailing newline

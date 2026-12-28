@@ -117,6 +117,10 @@ impl CompileFailure {
 pub struct BatchCompileResult {
     pub successes: Vec<CompiledFile>,
     pub failures: Vec<CompileFailure>,
+    /// Every file a project compile depends on, relative to the project root
+    /// unless it is outside it. Empty outside project mode.
+    #[serde(skip)]
+    pub inputs: Vec<PathBuf>,
 }
 
 impl BatchCompileResult {
@@ -736,10 +740,12 @@ pub fn compile_path(
             Ok((success, _, _)) => BatchCompileResult {
                 successes: vec![success],
                 failures: vec![],
+                inputs: vec![],
             },
             Err(e) => BatchCompileResult {
                 successes: vec![],
                 failures: vec![e],
+                inputs: vec![],
             },
         })
     } else if input.is_dir() {
@@ -1076,6 +1082,7 @@ mod warning_tests {
                 warnings: vec![warning],
             }],
             failures: Vec::new(),
+            inputs: Vec::new(),
         };
 
         let json = serde_json::to_string(&result).unwrap();
@@ -1174,7 +1181,14 @@ mod tests {
         fs::write(root.join("res/field/scripts.order"), "").expect("failed to write scripts.order");
         let maps = root.join("build/res/field/maps");
         fs::create_dir_all(&maps).expect("failed to create build/res/field/maps");
-        fs::write(maps.join("mapbuild.stamp"), "").expect("failed to write mapbuild.stamp");
+        fs::write(maps.join("headers.h"), "").expect("failed to write headers.h");
+        // Its build already calls rotom, so init has nothing to patch.
+        fs::create_dir_all(root.join("res/field/maps")).expect("failed to create res/field/maps");
+        fs::write(
+            root.join("res/field/maps/meson.build"),
+            "find_program('rotom')\n",
+        )
+        .expect("failed to write meson.build");
     }
 
     #[test]

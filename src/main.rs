@@ -54,6 +54,10 @@ enum Commands {
         #[arg(long)]
         force: bool,
 
+        /// Project mode: write the files this compile depends on to PATH, in the format make and ninja read
+        #[arg(long, value_name = "PATH", conflicts_with_all = ["database", "input"])]
+        depfile: Option<PathBuf>,
+
         /// Show per-file compilation output
         #[arg(short, long)]
         verbose: bool,
@@ -138,6 +142,7 @@ fn main() {
             decomp_root,
             json,
             force,
+            depfile,
             verbose,
         } => handle_compile_command(
             database.as_deref(),
@@ -146,6 +151,7 @@ fn main() {
             decomp_root.as_deref(),
             *json,
             *force,
+            depfile.as_deref(),
             *verbose,
         ),
         Commands::Decompile {
@@ -208,6 +214,7 @@ fn handle_compile_command(
     decomp_root: Option<&std::path::Path>,
     json: bool,
     force: bool,
+    depfile: Option<&std::path::Path>,
     verbose: bool,
 ) {
     let start = std::time::Instant::now();
@@ -215,7 +222,7 @@ fn handle_compile_command(
         if output.is_some() || decomp_root.is_some() {
             Err(ProjectError::UnsupportedProjectCompileArgs)
         } else {
-            compile_project_mode(force).and_then(|result| {
+            compile_project_mode(force, depfile).and_then(|result| {
                 report_compile_result(&result, json, verbose, Some(start.elapsed()))
                     .map_err(ProjectError::from)?;
                 if result.is_success() {
@@ -301,6 +308,12 @@ fn handle_init_command(root: Option<&std::path::Path>, non_interactive: bool) {
 
             if !report.reused_paths.is_empty() {
                 println!("Reused existing: {}.", report.reused_paths.join(", "));
+            }
+
+            if report.patched_build {
+                println!(
+                    "Changed pokeplatinum's build files to compile .rotom scripts. `rotom` has to be on your PATH when you build."
+                );
             }
 
             if report.converted_files > 0 {
