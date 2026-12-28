@@ -3,6 +3,9 @@
 # current version from git tags and explicitly skip `cargo publish`.
 git_only = true
 publish = false
+# The API comparison builds the last release tag without its submodules, which
+# fails because rotom embeds the command database from one.
+semver_check = false
 
 # Emit one shared `v{version}` tag and release for the whole toolchain.
 git_tag_name = "v{{ version }}"
