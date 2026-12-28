@@ -11,6 +11,11 @@ pub const COMPILER_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub struct CompileState {
     pub version: u32,
     pub db_hash: u64,
+    /// Hash of the headers every script shares, which `FileState::dependency_hashes` leaves out.
+    /// Covers `scrcmd.inc`/`script.inc` and what they include, `include/constants`, and
+    /// generated headers.
+    #[serde(default)]
+    pub shared_headers_hash: u64,
     pub compiler_version: String,
     pub entries: HashMap<PathBuf, FileState>,
 }
@@ -114,6 +119,7 @@ impl Default for CompileState {
         Self {
             version: COMPILE_STATE_VERSION,
             db_hash: 0,
+            shared_headers_hash: 0,
             compiler_version: COMPILER_VERSION.to_string(),
             entries: HashMap::new(),
         }
@@ -176,12 +182,12 @@ impl CompileState {
     pub fn needs_rebuild(
         &self,
         db_hash: u64,
+        shared_headers_hash: u64,
         compiler_version: &str,
-        constant_cache_rebuilt: bool,
     ) -> bool {
-        constant_cache_rebuilt
-            || self.version != COMPILE_STATE_VERSION
+        self.version != COMPILE_STATE_VERSION
             || self.db_hash != db_hash
+            || self.shared_headers_hash != shared_headers_hash
             || self.compiler_version != compiler_version
     }
 
@@ -208,9 +214,15 @@ impl CompileState {
         self.entries.retain(|path, _| keep.contains(path));
     }
 
-    pub fn mark_metadata(&mut self, db_hash: u64, compiler_version: &str) {
+    pub fn mark_metadata(
+        &mut self,
+        db_hash: u64,
+        shared_headers_hash: u64,
+        compiler_version: &str,
+    ) {
         self.version = COMPILE_STATE_VERSION;
         self.db_hash = db_hash;
+        self.shared_headers_hash = shared_headers_hash;
         self.compiler_version = compiler_version.to_string();
     }
 }
@@ -238,6 +250,7 @@ mod tests {
         CompileState {
             version: super::COMPILE_STATE_VERSION,
             db_hash: 99,
+            shared_headers_hash: 7,
             compiler_version: COMPILER_VERSION.to_string(),
             entries,
         }
@@ -255,15 +268,15 @@ mod tests {
     }
 
     #[test]
-    fn needs_rebuild_detects_hash_version_and_cache_changes() {
+    fn needs_rebuild_detects_hash_and_version_changes() {
         let mut state = sample_state();
 
-        assert!(!state.needs_rebuild(99, COMPILER_VERSION, false));
-        assert!(state.needs_rebuild(100, COMPILER_VERSION, false));
-        assert!(state.needs_rebuild(99, "future-version", false));
-        assert!(state.needs_rebuild(99, COMPILER_VERSION, true));
+        assert!(!state.needs_rebuild(99, 7, COMPILER_VERSION));
+        assert!(state.needs_rebuild(100, 7, COMPILER_VERSION));
+        assert!(state.needs_rebuild(99, 8, COMPILER_VERSION));
+        assert!(state.needs_rebuild(99, 7, "future-version"));
         state.version = super::COMPILE_STATE_VERSION - 1;
-        assert!(state.needs_rebuild(99, COMPILER_VERSION, false));
+        assert!(state.needs_rebuild(99, 7, COMPILER_VERSION));
     }
 
     #[test]

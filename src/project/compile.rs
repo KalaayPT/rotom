@@ -38,6 +38,7 @@ enum WorkerResult {
 struct CompileSession {
     project: std::sync::Arc<crate::ProjectContext>,
     force_compile: bool,
+    shared_headers_hash: u64,
     state: CompileState,
     status_path: PathBuf,
 }
@@ -531,7 +532,14 @@ pub fn decompile_project_files(
 
     progress.finish_with_message("Done");
 
-    update_decompile_state(root, config, db_hash, &successes, files.is_empty())?;
+    update_decompile_state(
+        root,
+        config,
+        db_hash,
+        project.hash_shared_headers()?,
+        &successes,
+        files.is_empty(),
+    )?;
 
     Ok(BatchDecompileResult {
         successes,
@@ -540,19 +548,19 @@ pub fn decompile_project_files(
 }
 
 /// Load the shared inputs for a project compile run: command database, constant
-/// sets, uxie cache state, and the persisted compile-state snapshot. This stage
-/// also decides whether the run must rebuild from scratch.
+/// sets, and the persisted compile-state snapshot. This stage also decides
+/// whether the run must rebuild from scratch.
 fn load_compile_session(root: &Path, config: &RotomConfig, force: bool) -> Result<CompileSession> {
     let status_path = config.status_dir(root).join("compile-state.json");
     let project = std::sync::Arc::new(crate::ProjectContext::load(root, config)?);
     let db_hash = project.database_hash();
-    let constant_cache_rebuilt = project.constant_cache_rebuilt();
+    let shared_headers_hash = project.hash_shared_headers()?;
     let state = CompileState::load_or_default(&status_path).context(IoSnafu {
         action: "Failed to read compile state",
         path: status_path.clone(),
     })?;
     let force_compile =
-        force || state.needs_rebuild(db_hash, COMPILER_VERSION, constant_cache_rebuilt);
+        force || state.needs_rebuild(db_hash, shared_headers_hash, COMPILER_VERSION);
     // Entries are kept even when forcing: `force_compile` already prevents the
     // skip fast path from reading their staleness, and each one carries the
     // `BinaryQuirk`s recovered from the original binary by `rotom convert`.
@@ -562,6 +570,7 @@ fn load_compile_session(root: &Path, config: &RotomConfig, force: bool) -> Resul
     Ok(CompileSession {
         project,
         force_compile,
+        shared_headers_hash,
         state,
         status_path,
     })
@@ -572,9 +581,11 @@ fn load_compile_session(root: &Path, config: &RotomConfig, force: bool) -> Resul
 /// refreshed compile-state file to disk.
 fn finish_compile_session(session: &mut CompileSession, current_paths: Vec<PathBuf>) -> Result<()> {
     session.state.retain_only(current_paths);
-    session
-        .state
-        .mark_metadata(session.project.database_hash(), COMPILER_VERSION);
+    session.state.mark_metadata(
+        session.project.database_hash(),
+        session.shared_headers_hash,
+        COMPILER_VERSION,
+    );
     session.state.save(&session.status_path).context(IoSnafu {
         action: "Failed to write compile state",
         path: session.status_path.clone(),
@@ -587,6 +598,7 @@ pub(crate) fn update_decompile_state(
     root: &Path,
     config: &RotomConfig,
     db_hash: u64,
+    shared_headers_hash: u64,
     successes: &[crate::DecompileFileResult],
     mark_metadata: bool,
 ) -> Result<()> {
@@ -620,7 +632,7 @@ pub(crate) fn update_decompile_state(
     }
 
     if mark_metadata {
-        state.mark_metadata(db_hash, COMPILER_VERSION);
+        state.mark_metadata(db_hash, shared_headers_hash, COMPILER_VERSION);
     }
     state.save(&status_path).context(IoSnafu {
         action: "Failed to write compile state",
@@ -892,6 +904,7 @@ mod tests {
         WorkspaceConfig,
     };
     use crate::project::error::ProjectError;
+    use crate::tests::write_test_decomp_project;
     use crate::{DatabaseV2, GameFamily};
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -913,10 +926,8 @@ mod tests {
             },
             paths: PathsConfig {
                 database_dir: ".rotom/command_database".to_string(),
-                cache_dir: ".rotom/cache".to_string(),
                 status_dir: ".rotom/status".to_string(),
                 source_roots: vec!["scripts".to_string()],
-                include_roots: Vec::new(),
                 binary_roots: vec!["build/scripts".to_string()],
             },
             database: Some(DatabaseConfig {
@@ -937,14 +948,8 @@ mod tests {
             },
             paths: PathsConfig {
                 database_dir: ".rotom/command_database".to_string(),
-                cache_dir: ".rotom/cache".to_string(),
                 status_dir: ".rotom/status".to_string(),
                 source_roots: vec!["res/field/scripts".to_string()],
-                include_roots: vec![
-                    "include".to_string(),
-                    "generated".to_string(),
-                    "res/field/scripts".to_string(),
-                ],
                 binary_roots: vec!["res/field/scripts".to_string()],
             },
             database: Some(DatabaseConfig {
@@ -1024,10 +1029,8 @@ mod tests {
             },
             paths: PathsConfig {
                 database_dir: ".rotom/command_database".to_string(),
-                cache_dir: ".rotom/cache".to_string(),
                 status_dir: ".rotom/status".to_string(),
                 source_roots: vec!["scripts/a".to_string(), "scripts/b".to_string()],
-                include_roots: Vec::new(),
                 binary_roots: vec!["build/a".to_string(), "build/b".to_string()],
             },
             database: None,
@@ -1057,10 +1060,8 @@ mod tests {
             },
             paths: PathsConfig {
                 database_dir: ".rotom/command_database".to_string(),
-                cache_dir: ".rotom/cache".to_string(),
                 status_dir: ".rotom/status".to_string(),
                 source_roots: vec!["scripts/a".to_string(), "scripts/b".to_string()],
-                include_roots: Vec::new(),
                 binary_roots: vec!["build/shared".to_string()],
             },
             database: None,
@@ -1441,8 +1442,7 @@ mod tests {
     fn compile_project_skips_unchanged_files_after_first_build() {
         let dir = tempdir().unwrap();
         let root = dir.path();
-        fs::create_dir_all(root.join("res/field/scripts")).unwrap();
-        fs::create_dir_all(root.join("include/constants")).unwrap();
+        write_test_decomp_project(root);
         fs::write(
             root.join("include/constants/test.h"),
             "#define TEST_CONST 1\n",
@@ -1478,8 +1478,8 @@ mod tests {
     fn compile_project_rebuilds_when_dependency_header_changes() {
         let dir = tempdir().unwrap();
         let root = dir.path();
+        write_test_decomp_project(root);
         let source_root = root.join("res/field/scripts");
-        fs::create_dir_all(&source_root).unwrap();
         let header = source_root.join("local_dep.h");
         fs::write(&header, "#define TEST_CONST 1\n").unwrap();
         fs::write(
@@ -1580,11 +1580,11 @@ mod tests {
     }
 
     #[test]
-    fn compile_project_tracks_non_cached_local_include_dependencies() {
+    fn compile_project_tracks_local_include_dependencies() {
         let dir = tempdir().unwrap();
         let root = dir.path();
+        write_test_decomp_project(root);
         let source_root = root.join("res/field/scripts");
-        fs::create_dir_all(&source_root).unwrap();
         let include_path = source_root.join("local_dep.inc");
         fs::write(&include_path, "#define TEST_CONST 1\n").unwrap();
         fs::write(
@@ -1628,7 +1628,7 @@ mod tests {
     fn compile_project_force_recompiles_unchanged_files() {
         let dir = tempdir().unwrap();
         let root = dir.path();
-        fs::create_dir_all(root.join("res/field/scripts")).unwrap();
+        write_test_decomp_project(root);
         fs::write(
             root.join("res/field/scripts/test.rotom"),
             "script Main #1:\n    End\n",
@@ -1649,7 +1649,7 @@ mod tests {
     fn compile_project_rebuilds_when_database_hash_changes() {
         let dir = tempdir().unwrap();
         let root = dir.path();
-        fs::create_dir_all(root.join("res/field/scripts")).unwrap();
+        write_test_decomp_project(root);
         fs::create_dir_all(root.join(".rotom/command_database")).unwrap();
         fs::copy(
             DatabaseV2::test_platinum_path(),
@@ -1688,7 +1688,7 @@ mod tests {
     fn compile_project_rebuilds_when_compile_state_compiler_version_changes() {
         let dir = tempdir().unwrap();
         let root = dir.path();
-        fs::create_dir_all(root.join("res/field/scripts")).unwrap();
+        write_test_decomp_project(root);
         fs::write(
             root.join("res/field/scripts/test.rotom"),
             "script Main #1:\n    End\n",
@@ -1716,11 +1716,10 @@ mod tests {
     }
 
     #[test]
-    fn compile_project_rebuilds_when_global_constant_cache_changes() {
+    fn compile_project_rebuilds_when_shared_header_changes() {
         let dir = tempdir().unwrap();
         let root = dir.path();
-        fs::create_dir_all(root.join("res/field/scripts")).unwrap();
-        fs::create_dir_all(root.join("include/constants")).unwrap();
+        write_test_decomp_project(root);
         fs::write(
             root.join("include/constants/test.h"),
             "#define TEST_CONST 1\n",
@@ -1750,11 +1749,34 @@ mod tests {
     }
 
     #[test]
+    fn compile_project_resolves_constants_a_shared_header_includes() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        write_test_decomp_project(root);
+        fs::write(root.join("include/nested.h"), "#define NESTED_CONST 1\n").unwrap();
+        fs::write(
+            root.join("include/constants/test.h"),
+            "#include \"nested.h\"\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("res/field/scripts/test.rotom"),
+            "#include \"constants/test.h\"\nscript Main #1:\n    SetFlag NESTED_CONST\n    End\n",
+        )
+        .unwrap();
+
+        let result = compile_project(root, &decomp_project_config(), false).unwrap();
+
+        assert!(result.failures.is_empty(), "{:?}", result.failures);
+        assert_eq!(result.successes.len(), 1);
+    }
+
+    #[test]
     fn compile_project_compiles_s_files_with_required_local_includes() {
         let dir = tempdir().unwrap();
         let root = dir.path();
+        write_test_decomp_project(root);
         let source_root = root.join("res/field/scripts");
-        fs::create_dir_all(&source_root).unwrap();
         fs::write(
             source_root.join("test.s"),
             "#define LOCAL_CONST 1\n#define LOCAL_ALIAS LOCAL_CONST\n\n    ScriptEntry Test\n    ScriptEntryEnd\n\nTest:\n    End\n",

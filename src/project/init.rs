@@ -22,7 +22,6 @@ pub const LATEST_COMMAND_DATABASE_URL: &str = "https://github.com/DS-Pokemon-Rom
 
 const ROTOM_DIR: &str = ".rotom";
 const COMMAND_DATABASE_DIR: &str = ".rotom/command_database";
-const CACHE_DIR: &str = ".rotom/cache";
 const STATUS_DIR: &str = ".rotom/status";
 pub(crate) const EMBEDDED_COMMAND_DATABASE_ZIP: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/embedded-command-database.zip"));
@@ -49,7 +48,6 @@ struct WorkspaceInfo {
     project_type: ProjectTypeConfig,
     game_family: Option<GameFamily>,
     source_roots: Vec<String>,
-    include_roots: Vec<String>,
     binary_roots: Vec<String>,
 }
 
@@ -80,19 +78,13 @@ pub fn run_init(root: Option<PathBuf>, options: InitOptions) -> Result<InitRepor
     })?;
 
     let mut reused_paths = Vec::new();
-    for path in [
-        ROTOM_DIR,
-        CACHE_DIR,
-        STATUS_DIR,
-        COMMAND_DATABASE_DIR,
-        "rotom.toml",
-    ] {
+    for path in [ROTOM_DIR, STATUS_DIR, COMMAND_DATABASE_DIR, "rotom.toml"] {
         if root.join(path).exists() {
             reused_paths.push(path);
         }
     }
 
-    for dir in [ROTOM_DIR, CACHE_DIR, STATUS_DIR] {
+    for dir in [ROTOM_DIR, STATUS_DIR] {
         fs::create_dir_all(root.join(dir)).context(IoSnafu {
             action: "Failed to create directory",
             path: root.join(dir),
@@ -449,7 +441,6 @@ fn detect_workspace(root: &Path) -> Result<WorkspaceInfo> {
             } else {
                 Vec::new()
             },
-            include_roots: Vec::new(),
             binary_roots: [
                 "unpacked/data/fielddata/script",
                 "unpacked/scripts",
@@ -462,27 +453,12 @@ fn detect_workspace(root: &Path) -> Result<WorkspaceInfo> {
             .collect(),
         },
         ProjectType::Decomp => {
-            let (source_roots, include_roots) = match workspace.family {
-                uxie::GameFamily::HGSS => (
-                    vec!["files/fielddata/script/scr_seq".to_string()],
-                    vec![
-                        "include".to_string(),
-                        "generated".to_string(),
-                        "files".to_string(),
-                        "asm".to_string(),
-                    ],
-                ),
-                uxie::GameFamily::Platinum => (
-                    vec![
-                        "res/field/maps".to_string(),
-                        "res/field/scripts".to_string(),
-                    ],
-                    vec![
-                        "include".to_string(),
-                        "generated".to_string(),
-                        "asm".to_string(),
-                    ],
-                ),
+            let source_roots = match workspace.family {
+                uxie::GameFamily::HGSS => vec!["files/fielddata/script/scr_seq".to_string()],
+                uxie::GameFamily::Platinum => vec![
+                    "res/field/maps".to_string(),
+                    "res/field/scripts".to_string(),
+                ],
                 uxie::GameFamily::DP => unreachable!("decomp detection should not resolve to DP"),
             };
             let binary_roots = match workspace.family {
@@ -497,7 +473,6 @@ fn detect_workspace(root: &Path) -> Result<WorkspaceInfo> {
                 project_type: ProjectTypeConfig::Decomp,
                 game_family: Some(workspace.family),
                 source_roots,
-                include_roots,
                 binary_roots,
             }
         }
@@ -505,11 +480,6 @@ fn detect_workspace(root: &Path) -> Result<WorkspaceInfo> {
             project_type: ProjectTypeConfig::HgEngine,
             game_family: Some(workspace.family),
             source_roots: vec![".rotom/scripts".to_string()],
-            include_roots: vec![
-                "include".to_string(),
-                "armips/include".to_string(),
-                "asm/include".to_string(),
-            ],
             binary_roots: vec!["build/a012".to_string()],
         },
     })
@@ -538,10 +508,8 @@ fn build_config(root: &Path, workspace: &WorkspaceInfo, default_db: Option<&Path
         },
         paths: PathsConfig {
             database_dir: COMMAND_DATABASE_DIR.to_string(),
-            cache_dir: CACHE_DIR.to_string(),
             status_dir: STATUS_DIR.to_string(),
             source_roots: workspace.source_roots.clone(),
-            include_roots: workspace.include_roots.clone(),
             binary_roots: workspace.binary_roots.clone(),
         },
         // Forward slashes work on every platform, so a project moves between Windows and Linux.
@@ -652,6 +620,7 @@ fn collect_v2_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::write_test_decomp_project;
     use std::io::Write as IoWrite;
     use tempfile::tempdir;
     use zip::write::FileOptions;
@@ -669,13 +638,6 @@ mod tests {
         .unwrap();
     }
 
-    fn write_built_platinum_decomp(root: &Path) {
-        fs::create_dir_all(root.join("res/field/scripts")).unwrap();
-        fs::write(root.join("res/field/scripts.order"), "").unwrap();
-        fs::create_dir_all(root.join("build/res/field/maps")).unwrap();
-        fs::write(root.join("build/res/field/maps/mapbuild.stamp"), "").unwrap();
-    }
-
     fn make_user_db_dir(dir: &Path, version: &str) -> PathBuf {
         let user_dir = dir.join("user-db");
         fs::create_dir_all(&user_dir).unwrap();
@@ -686,7 +648,7 @@ mod tests {
     #[test]
     fn run_init_writes_config_from_existing_db_dir() {
         let root = tempdir().unwrap();
-        write_built_platinum_decomp(root.path());
+        write_test_decomp_project(root.path());
         fs::create_dir_all(root.path().join(COMMAND_DATABASE_DIR)).unwrap();
         write_database(
             &root
@@ -720,7 +682,7 @@ mod tests {
     #[test]
     fn run_init_copies_only_family_db_to_project() {
         let root = tempdir().unwrap();
-        write_built_platinum_decomp(root.path());
+        write_test_decomp_project(root.path());
 
         // User cache has multiple DBs; only the platinum one should land in the project.
         let user_dir = root.path().join("user-db");
@@ -745,7 +707,7 @@ mod tests {
     #[test]
     fn run_init_non_interactive_skips_conversion_prompt_without_error() {
         let root = tempdir().unwrap();
-        write_built_platinum_decomp(root.path());
+        write_test_decomp_project(root.path());
         fs::write(
             root.path().join("res/field/scripts/test.s"),
             "ScriptEntry Test\nScriptEntryEnd\n\nTest:\n    End\n",

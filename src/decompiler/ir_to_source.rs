@@ -35,7 +35,8 @@ fn param_semantics(
         "species" | "pokemon" | "pokémon" | "pokémon_id" => Some(uxie::ConstantFamily::Species),
         "move" | "moveid" | "move_id" => Some(uxie::ConstantFamily::Move),
         "sound" | "seq" | "seqid" | "seq_id" | "bgm" | "sfx" => Some(uxie::ConstantFamily::Sound),
-        "trainer" | "trainerid" | "trainer_id" => Some(uxie::ConstantFamily::Trainer),
+        "trainer" | "trainerid" | "trainer_id" | "partner_trainer_id" | "trainer_1"
+        | "trainer_1_id" | "trainer_2" | "trainer_2_id" => Some(uxie::ConstantFamily::Trainer),
         "trainerclass" | "trainer_class" => Some(uxie::ConstantFamily::TrainerClass),
         "location" | "mapsec" => Some(uxie::ConstantFamily::Location),
         "event_id" | "eventid" | "localid" | "local_id" | "object_id" | "objectid" => {
@@ -350,10 +351,8 @@ mod tests {
             },
             paths: PathsConfig {
                 database_dir: ".rotom/command_database".to_string(),
-                cache_dir: ".rotom/cache".to_string(),
                 status_dir: ".rotom/status".to_string(),
                 source_roots: Vec::new(),
-                include_roots: Vec::new(),
                 binary_roots: Vec::new(),
             },
             database: Some(DatabaseConfig {

@@ -1014,7 +1014,7 @@ impl ConstantDb {
             return Ok(());
         };
 
-        let include_dirs = Self::decomp_include_dirs(project_root);
+        let include_dirs = uxie::Workspace::decomp_include_dirs(project_root);
         let mut collected = SymbolTable::with_parent(Arc::clone(base_symbols));
         let mut unresolved_include_handler = |table: &mut SymbolTable,
                                               parent_dir: &Path,
@@ -1060,7 +1060,7 @@ impl ConstantDb {
             return Ok(());
         };
 
-        let include_dirs = Self::decomp_include_dirs(project_root);
+        let include_dirs = uxie::Workspace::decomp_include_dirs(project_root);
         let mut collected = SymbolTable::with_parent(Arc::clone(base_symbols));
 
         let uxie_includes: Vec<uxie::c_parser::includes::CInclude> = items
@@ -1177,22 +1177,28 @@ impl ConstantDb {
         Ok(cloned)
     }
 
-    pub fn loaded_script_file_paths(&self) -> Vec<PathBuf> {
-        self.uxie_symbols
+    /// Whether there is a project root to resolve `#include`s from.
+    ///
+    /// Only decomp and hg-engine projects have one by default; elsewhere `#include` does nothing.
+    pub(crate) fn resolves_includes(&self) -> bool {
+        self.uxie_project_root.is_some()
+    }
+
+    /// Files behind the constants every script in the project shares.
+    ///
+    /// [`Self::loaded_script_file_paths`] leaves these out of a script's own files.
+    pub(crate) fn shared_file_paths(&self) -> Vec<PathBuf> {
+        self.uxie_base_symbols
             .as_ref()
             .map(|symbols| symbols.loaded_file_paths())
             .unwrap_or_default()
     }
 
-    fn decomp_include_dirs(project_root: &Path) -> Vec<PathBuf> {
-        vec![
-            project_root.to_path_buf(),
-            project_root.join("include"),
-            project_root.join("generated"),
-            project_root.join("build"),
-            project_root.join("asm"),
-            project_root.join("files"),
-        ]
+    pub fn loaded_script_file_paths(&self) -> Vec<PathBuf> {
+        self.uxie_symbols
+            .as_ref()
+            .map(|symbols| symbols.loaded_file_paths())
+            .unwrap_or_default()
     }
 
     pub fn get(&self, name: &str) -> Option<i32> {

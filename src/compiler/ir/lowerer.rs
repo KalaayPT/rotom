@@ -1965,10 +1965,8 @@ mod tests {
             },
             paths: PathsConfig {
                 database_dir: ".rotom/command_database".to_string(),
-                cache_dir: ".rotom/cache".to_string(),
                 status_dir: ".rotom/status".to_string(),
                 source_roots: Vec::new(),
-                include_roots: Vec::new(),
                 binary_roots: Vec::new(),
             },
             database: Some(DatabaseConfig {

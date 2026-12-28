@@ -40,12 +40,9 @@ pub struct WorkspaceConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PathsConfig {
     pub database_dir: String,
-    pub cache_dir: String,
     pub status_dir: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub source_roots: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub include_roots: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub binary_roots: Vec<String>,
 }
@@ -66,10 +63,6 @@ impl RotomConfig {
         resolve_config_path(root, &self.paths.database_dir)
     }
 
-    pub fn cache_dir(&self, root: &Path) -> PathBuf {
-        resolve_config_path(root, &self.paths.cache_dir)
-    }
-
     pub fn status_dir(&self, root: &Path) -> PathBuf {
         resolve_config_path(root, &self.paths.status_dir)
     }
@@ -77,14 +70,6 @@ impl RotomConfig {
     pub fn source_roots(&self, root: &Path) -> Vec<PathBuf> {
         self.paths
             .source_roots
-            .iter()
-            .map(|path| resolve_config_path(root, path))
-            .collect()
-    }
-
-    pub fn include_roots(&self, root: &Path) -> Vec<PathBuf> {
-        self.paths
-            .include_roots
             .iter()
             .map(|path| resolve_config_path(root, path))
             .collect()
@@ -135,9 +120,8 @@ pub fn find_project_root(start: &Path) -> Option<PathBuf> {
 
 /// Macro include prepended to converted decomp scripts.
 ///
-/// Delegates to Uxie, which also seeds this file into the shared symbol table
-/// and tracks it for constant-cache invalidation, so the mapping must not be
-/// duplicated here.
+/// Delegates to Uxie, which also loads this file into the shared symbol table,
+/// so the mapping must not be duplicated here.
 pub fn global_include_path(
     family: GameFamily,
     project_type: ProjectTypeConfig,
@@ -233,6 +217,7 @@ database_dir = ".rotom/command_database"
 cache_dir = ".rotom/cache"
 status_dir = ".rotom/status"
 source_roots = ["res/field/scripts"]
+include_roots = ["include"]
 binary_roots = ["res/field/scripts"]
 
 [database]
@@ -262,10 +247,8 @@ default_file = ".rotom/command_database/platinum_v2.json"
             },
             paths: PathsConfig {
                 database_dir: ".rotom/command_database".to_string(),
-                cache_dir: ".rotom/cache".to_string(),
                 status_dir: ".rotom/status".to_string(),
                 source_roots: vec!["res/field/scripts".to_string()],
-                include_roots: vec!["include".to_string(), "generated".to_string()],
                 binary_roots: vec!["build/scripts".to_string()],
             },
             database: Some(DatabaseConfig {
@@ -281,15 +264,10 @@ default_file = ".rotom/command_database/platinum_v2.json"
             config.database_dir(root),
             root.join(".rotom/command_database")
         );
-        assert_eq!(config.cache_dir(root), root.join(".rotom/cache"));
         assert_eq!(config.status_dir(root), root.join(".rotom/status"));
         assert_eq!(
             config.source_roots(root),
             vec![root.join("res/field/scripts")]
-        );
-        assert_eq!(
-            config.include_roots(root),
-            vec![root.join("include"), root.join("generated")]
         );
         assert_eq!(config.binary_roots(root), vec![root.join("build/scripts")]);
         assert_eq!(config.game_family(), Some(GameFamily::HGSS));

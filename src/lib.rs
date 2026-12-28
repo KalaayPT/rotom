@@ -1133,10 +1133,8 @@ mod tests {
             },
             paths: PathsConfig {
                 database_dir: ".rotom/command_database".to_string(),
-                cache_dir: ".rotom/cache".to_string(),
                 status_dir: ".rotom/status".to_string(),
                 source_roots: Vec::new(),
-                include_roots: Vec::new(),
                 binary_roots: Vec::new(),
             },
             database: Some(DatabaseConfig {
@@ -1169,7 +1167,7 @@ mod tests {
         assert!(!super::is_levelscript_path(Path::new("normal.s")));
     }
 
-    fn write_test_decomp_project(root: &Path) {
+    pub fn write_test_decomp_project(root: &Path) {
         fs::create_dir_all(root.join("include/constants"))
             .expect("failed to create include/constants");
         fs::create_dir_all(root.join("res/field/scripts"))

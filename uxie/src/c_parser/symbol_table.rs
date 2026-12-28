@@ -1,6 +1,4 @@
-use crate::c_parser::constant_cache::SymbolSnapshot;
 use crate::game::GameLanguage;
-use bitcode::{Decode, Encode};
 use dashmap::DashMap;
 use deunicode::deunicode;
 use rayon::prelude::*;
@@ -29,7 +27,7 @@ pub use crate::c_parser::defines::parse_value;
 pub use crate::c_parser::enums::{parse_enum, parse_enums};
 pub use crate::c_parser::source_manager::SourceManager;
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, Encode, Decode)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SymbolTag {
     Global,
     Map(u16),
@@ -42,7 +40,7 @@ pub enum SymbolTag {
 /// Inferred from symbol prefixes at insert time (for example `ITEM_`, `LOCALID_`,
 /// `obj_`). Loader paths that register symbols with non-standard spellings rely
 /// on the same prefix rules in [`ConstantFamily::from_symbol_name`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Encode, Decode)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ConstantFamily {
     Item,
     Species,
@@ -2464,128 +2462,8 @@ impl SymbolTable {
             .collect()
     }
 
-    pub fn to_snapshot(&self) -> SymbolSnapshot {
-        let symbols = self
-            .symbols
-            .iter()
-            .map(|(name, value)| (name.clone(), *value))
-            .collect();
-        let value_to_names = self
-            .value_to_names
-            .iter()
-            .map(|(value, names)| (*value, names.clone()))
-            .collect();
-        let pending = self
-            .pending
-            .iter()
-            .map(|(name, value)| (name.clone(), value.clone()))
-            .collect();
-        let function_macros = self
-            .function_macros
-            .iter()
-            .map(|(name, function_macro)| (name.clone(), function_macro.clone()))
-            .collect();
-        let symbol_to_tags = self
-            .symbol_to_tags
-            .iter()
-            .map(|(name, tags)| {
-                (
-                    name.clone(),
-                    tags.iter()
-                        .cloned()
-                        .collect::<std::collections::HashSet<_>>(),
-                )
-            })
-            .collect();
-        let symbol_to_family = self
-            .symbol_to_family
-            .iter()
-            .map(|(name, family)| (name.clone(), *family))
-            .collect();
-        let family_value_to_name = self
-            .family_value_to_name
-            .iter()
-            .map(|(key, name)| (*key, name.clone()))
-            .collect();
-        let loaded_files = self
-            .loaded_files
-            .iter()
-            .map(|path| path.to_string_lossy().replace('\\', "/"))
-            .collect();
-
-        SymbolSnapshot {
-            symbols,
-            value_to_names,
-            pending,
-            function_macros,
-            symbol_to_tags,
-            symbol_to_family,
-            family_value_to_name,
-            loaded_files,
-        }
-    }
-
-    /// Rebuild a table from a persisted snapshot.
-    ///
-    /// `project_root` resolves the snapshot's relative `loaded_files` entries;
-    /// entries that are already absolute are used as-is. Restoring that set is
-    /// what lets child tables skip include trees the snapshot already covers —
-    /// without it every consumer re-reads the whole shared include tree.
-    pub fn from_snapshot(snapshot: &SymbolSnapshot, project_root: &Path) -> Self {
-        Self {
-            parent: None,
-            symbols: snapshot
-                .symbols
-                .iter()
-                .map(|(name, value)| (name.clone(), *value))
-                .collect(),
-            pending: snapshot
-                .pending
-                .iter()
-                .map(|(name, value)| (name.clone(), value.clone()))
-                .collect(),
-            function_macros: snapshot
-                .function_macros
-                .iter()
-                .map(|(name, function_macro)| (name.clone(), function_macro.clone()))
-                .collect(),
-            value_to_names: snapshot
-                .value_to_names
-                .iter()
-                .map(|(value, names)| (*value, names.clone()))
-                .collect(),
-            symbol_to_file: FxHashMap::default(),
-            symbol_to_tags: snapshot
-                .symbol_to_tags
-                .iter()
-                .map(|(name, tags)| (name.clone(), tags.iter().cloned().collect::<FxHashSet<_>>()))
-                .collect(),
-            symbol_to_family: snapshot
-                .symbol_to_family
-                .iter()
-                .map(|(name, family)| (name.clone(), *family))
-                .collect(),
-            family_value_to_name: snapshot
-                .family_value_to_name
-                .iter()
-                .map(|(key, name)| (*key, name.clone()))
-                .collect(),
-            loaded_files: snapshot
-                .loaded_files
-                .iter()
-                .map(|path| project_root.join(path))
-                .collect(),
-            text_messages: FxHashMap::default(),
-            eval_cache: Arc::default(),
-            shortest_name_cache: Arc::default(),
-            // A snapshot carries no parsed sources, but children clone this
-            // manager via `with_parent`, so they share one parse cache.
-            source_manager: Some(SourceManager::new()),
-        }
-    }
-
     /// Returns the canonical on-disk files that contributed symbols to this table.
-    /// Child tables only report files they loaded themselves, not parent snapshots.
+    /// Child tables only report files they loaded themselves, not those of their parent.
     pub fn loaded_file_paths(&self) -> Vec<PathBuf> {
         let mut paths = self.loaded_files.iter().cloned().collect::<Vec<_>>();
         paths.sort();

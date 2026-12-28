@@ -3,7 +3,6 @@
 //! The [`Workspace`] struct provides a unified interface for working with both
 //! DSPRE projects and decompilation sources (pokeplatinum/pokeheartgold).
 
-use crate::c_parser::ConstantCache;
 use crate::c_parser::{SourceManager, SymbolTable};
 use crate::game::{Game, GameFamily, GameLanguage};
 use crate::provider::{Arm9Provider, DataProvider, DecompProvider};
@@ -11,7 +10,6 @@ use crate::rom_header::RomHeader;
 use crate::script_file::{GlobalScriptTable, MapScriptInfo, ScriptResolution, ScriptTable};
 use crate::text_bank::{GameStrings, TextBankTable};
 use dashmap::DashMap;
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -1148,159 +1146,6 @@ impl Workspace {
         })
     }
 
-    pub fn load_cached_symbols(
-        cache_dir: &Path,
-        project_root: &Path,
-        include_roots: &[PathBuf],
-        game_family: GameFamily,
-    ) -> std::io::Result<(Arc<SymbolTable>, bool)> {
-        std::fs::create_dir_all(cache_dir)?;
-        let cache_path = cache_dir.join(format!(
-            "uxie-constants-{}.bin",
-            match game_family {
-                GameFamily::DP => "dp",
-                GameFamily::Platinum => "platinum",
-                GameFamily::HGSS => "hgss",
-            }
-        ));
-        let input_files =
-            Self::collect_cached_symbol_inputs(project_root, include_roots, game_family)?;
-        let command_database = Self::command_database_path(project_root, game_family);
-        let mut cache_input_files = input_files.clone();
-        if let Some(command_database) = &command_database {
-            cache_input_files.push(command_database.clone());
-            cache_input_files.sort();
-        }
-
-        if cache_path.is_file() {
-            match ConstantCache::load(&cache_path) {
-                Ok(cache) if cache.is_current(project_root, game_family, &cache_input_files)? => {
-                    return Ok((
-                        Arc::new(SymbolTable::from_snapshot(&cache.snapshot, project_root)),
-                        false,
-                    ));
-                }
-                Ok(_) => {}
-                Err(err) if err.kind() == std::io::ErrorKind::InvalidData => {}
-                Err(err) => {
-                    return Err(std::io::Error::new(
-                        err.kind(),
-                        format!(
-                            "Failed to read constant cache {}: {err}",
-                            cache_path.display()
-                        ),
-                    ));
-                }
-            }
-        }
-
-        let mut symbols = SymbolTable::with_source_manager(SourceManager::new());
-        for path in &input_files {
-            Self::load_cached_symbol_file(&mut symbols, path)?;
-        }
-        if let Some(command_database) = &command_database {
-            symbols.load_database_var_flag_constants(command_database)?;
-        }
-        symbols.resolve_all();
-
-        ConstantCache::from_symbols(project_root, game_family, &cache_input_files, &symbols)?
-            .save(&cache_path)?;
-
-        Ok((Arc::new(symbols), true))
-    }
-
-    fn collect_cached_symbol_inputs(
-        project_root: &Path,
-        include_roots: &[PathBuf],
-        game_family: GameFamily,
-    ) -> std::io::Result<Vec<PathBuf>> {
-        let mut inputs = BTreeSet::new();
-        for root in [
-            project_root.join("include/constants"),
-            project_root.join("generated"),
-            project_root.join("res/text"),
-            project_root.join("build/res/text/bank"),
-            project_root.join("files"),
-        ] {
-            inputs.extend(Self::collect_cached_symbol_root_files(&root)?);
-        }
-        for root in include_roots {
-            inputs.extend(Self::collect_cached_symbol_root_files(root)?);
-        }
-        for path in [
-            project_root.join("include/script_manager.h"),
-            project_root.join("build/res/field/maps/scr_seq.naix"),
-            project_root.join("files/fielddata/script/scr_seq.naix"),
-            project_root.join("fielddata/script/scr_seq.naix"),
-            project_root.join("files/msgdata/msg.naix"),
-            project_root.join("msgdata/msg.naix"),
-        ] {
-            if path.is_file() {
-                inputs.insert(path);
-            }
-        }
-        inputs.extend(Self::collect_global_macro_includes(
-            project_root,
-            include_roots,
-            game_family,
-        ));
-        Ok(inputs.into_iter().collect())
-    }
-
-    /// The decomp global macro include plus every `.inc` it reaches on disk.
-    ///
-    /// Every field script includes these, so they are loaded into the shared
-    /// symbol table instead of being re-resolved per script. Collecting them
-    /// here is what keeps edits to them invalidating the constant cache, since
-    /// per-script tables no longer record them as dependencies.
-    ///
-    /// Only `.inc` includes are followed: headers and list files reachable from
-    /// them are already collected by extension.
-    fn collect_global_macro_includes(
-        project_root: &Path,
-        include_roots: &[PathBuf],
-        game_family: GameFamily,
-    ) -> BTreeSet<PathBuf> {
-        let Some(relative) = game_family.decomp_global_include() else {
-            return BTreeSet::new();
-        };
-
-        let mut include_dirs = vec![project_root.to_path_buf()];
-        include_dirs.extend(include_roots.iter().cloned());
-        let Some(entry) =
-            SymbolTable::resolve_include_path(project_root, &include_dirs, relative)
-        else {
-            return BTreeSet::new();
-        };
-
-        let sources = SourceManager::new();
-        let mut found = BTreeSet::new();
-        let mut queue = vec![entry];
-        while let Some(path) = queue.pop() {
-            let Ok(canonical) = sources.canonicalize_strict(&path) else {
-                continue;
-            };
-            if !found.insert(canonical.clone()) {
-                continue;
-            }
-            let Ok(parsed) = sources.get_or_parse(&canonical) else {
-                continue;
-            };
-            let parent_dir = canonical.parent().unwrap_or(project_root);
-            for include in &parsed.includes {
-                if include.is_system || !include.path.ends_with(".inc") {
-                    continue;
-                }
-                if let Some(next) =
-                    SymbolTable::resolve_include_path(parent_dir, &include_dirs, &include.path)
-                {
-                    queue.push(next);
-                }
-            }
-        }
-        found
-    }
-
     /// Returns the path to the command database for the given game family, if it exists in the current project.
     fn command_database_path(project_root: &Path, game_family: GameFamily) -> Option<PathBuf> {
         let (file_name, family_hint) = match game_family {
@@ -1336,78 +1181,6 @@ impl Workspace {
         variants.into_iter().next()
     }
 
-    fn collect_cached_symbol_root_files(root: &Path) -> std::io::Result<Vec<PathBuf>> {
-        if root.is_file() {
-            return Ok(if Self::is_cached_symbol_source_file(root) {
-                vec![root.to_path_buf()]
-            } else {
-                Vec::new()
-            });
-        }
-        if !root.is_dir() {
-            return Ok(Vec::new());
-        }
-
-        let mut files = Vec::new();
-        for entry in std::fs::read_dir(root)? {
-            let path = entry?.path();
-            if path.is_dir() {
-                if path.file_name().and_then(|name| name.to_str()) != Some(".git") {
-                    files.extend(Self::collect_cached_symbol_root_files(&path)?);
-                }
-                continue;
-            }
-
-            if Self::is_cached_symbol_source_file(&path) {
-                files.push(path);
-            }
-        }
-
-        Ok(files)
-    }
-
-    fn is_cached_symbol_source_file(path: &Path) -> bool {
-        path.extension()
-            .and_then(|ext| ext.to_str())
-            .map(|ext| ext.to_ascii_lowercase())
-            .is_some_and(|ext| matches!(ext.as_str(), "h" | "hpp" | "txt" | "py" | "json"))
-    }
-
-    fn load_cached_symbol_file(symbols: &mut SymbolTable, path: &Path) -> std::io::Result<()> {
-        let extension = path
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .map(|ext| ext.to_ascii_lowercase());
-        match extension.as_deref() {
-            Some("txt") => {
-                // Skip template files (e.g. Jinja2/Handlebars) that happen to
-                // have a .txt extension but are not constant list files.
-                let content = std::fs::read_to_string(path)?;
-                if content.contains("{%") || content.contains("{{") {
-                    return Ok(());
-                }
-                symbols.load_list_file(path)
-            }
-            Some("py") => symbols.load_python_enum(path),
-            Some("json") => {
-                // Quick sniff-test: only treat JSON as a text bank if it has
-                // a top-level "messages" or "object_events" array. This skips
-                // levelscripts and other non-text-bank JSON files that may live
-                // in the include tree.
-                let content = std::fs::read_to_string(path)?;
-                if let Ok(json) = serde_json::from_str::<serde_json::Value>(&content) {
-                    let messages = json.get("messages").and_then(|v| v.as_array());
-                    let object_events = json.get("object_events").and_then(|v| v.as_array());
-                    if messages.is_some() || object_events.is_some() {
-                        return symbols.load_text_bank_json(path).map(|_| ());
-                    }
-                }
-                Ok(())
-            }
-            _ => symbols.load_header(path),
-        }
-    }
-
     fn detect_decomp_game(root: &Path) -> (Game, GameFamily) {
         // These paths exist in HGSS decomp checkouts and never in Platinum
         // ones (`files/fielddata/...` is the HGSS asset tree), so their
@@ -1426,16 +1199,53 @@ impl Workspace {
         }
     }
 
+    /// Directories a decomp project resolves `#include` paths from, as its build does.
+    pub fn decomp_include_dirs(root: &Path) -> Vec<PathBuf> {
+        vec![
+            root.to_path_buf(),
+            root.join("include"),
+            root.join("generated"),
+            root.join("build"),
+            root.join("asm"),
+            root.join("files"),
+        ]
+    }
+
+    /// Load the include every field script starts with and `include/constants`.
+    ///
+    /// Script tables skip a header this table holds, along with everything it
+    /// includes, so each one is loaded with its includes.
+    fn load_script_headers(
+        root: &Path,
+        symbols: &mut SymbolTable,
+        family: GameFamily,
+    ) -> std::io::Result<()> {
+        let include_dirs = Self::decomp_include_dirs(root);
+        let include_constants = root.join("include/constants");
+        if include_constants.exists() {
+            symbols.load_headers_from_dir(&include_constants)?;
+        }
+
+        let global_include = family
+            .decomp_global_include()
+            .and_then(|path| SymbolTable::resolve_include_path(root, &include_dirs, path));
+        for header in symbols
+            .loaded_file_paths()
+            .into_iter()
+            .chain(global_include)
+        {
+            symbols.load_recursive(header, &include_dirs)?;
+        }
+        Ok(())
+    }
+
     fn load_project_symbols_broad(
         root: &Path,
         symbols: &mut SymbolTable,
         family: GameFamily,
     ) -> std::io::Result<()> {
-        // 1. Load all constants from include/constants
-        let include_constants = root.join("include/constants");
-        if include_constants.exists() {
-            symbols.load_headers_from_dir(&include_constants)?;
-        }
+        // 1. Load the headers scripts get their constants from
+        Self::load_script_headers(root, symbols, family)?;
 
         // 2. Load generated constants from source-generated files.
         let generated = root.join("generated");
@@ -1647,19 +1457,20 @@ impl Workspace {
         Ok(())
     }
 
+    fn include_dirs(&self) -> Vec<PathBuf> {
+        if self.project_type == ProjectType::Decomp {
+            Self::decomp_include_dirs(&self.project_path)
+        } else {
+            Vec::new()
+        }
+    }
+
     pub fn collect_constants_for_file(
         &self,
         path: impl AsRef<Path>,
     ) -> std::io::Result<SymbolTable> {
-        let mut include_dirs = Vec::new();
-        if self.project_type == ProjectType::Decomp {
-            include_dirs.push(self.project_path.clone());
-            include_dirs.push(self.project_path.join("include"));
-            include_dirs.push(self.project_path.join("build"));
-        }
-
         let mut table = SymbolTable::with_parent(self.symbols.clone());
-        table.load_recursive(path.as_ref(), &include_dirs)?;
+        table.load_recursive(path.as_ref(), &self.include_dirs())?;
         Ok(table)
     }
 
@@ -1668,15 +1479,8 @@ impl Workspace {
         source: &str,
         current_file_dir: impl AsRef<Path>,
     ) -> std::io::Result<SymbolTable> {
-        let mut include_dirs = Vec::new();
-        if self.project_type == ProjectType::Decomp {
-            include_dirs.push(self.project_path.clone());
-            include_dirs.push(self.project_path.join("include"));
-            include_dirs.push(self.project_path.join("build"));
-        }
-
         let mut table = SymbolTable::with_parent(self.symbols.clone());
-        table.load_recursive_str(source, current_file_dir.as_ref(), &include_dirs)?;
+        table.load_recursive_str(source, current_file_dir.as_ref(), &self.include_dirs())?;
         Ok(table)
     }
 
@@ -1745,7 +1549,6 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::c_parser::ConstantCache;
     use crate::map_header::MapHeader;
     use crate::rom_header::ROM_HEADER_SIZE;
     use std::fs;
@@ -1838,201 +1641,6 @@ mod tests {
         )
         .unwrap();
         db_path
-    }
-
-    #[test]
-    fn test_load_cached_symbols_round_trips_and_reuses_valid_cache() {
-        let dir = tempdir().unwrap();
-        let root = dir.path();
-        fs::create_dir_all(root.join("include/constants")).unwrap();
-        fs::write(
-            root.join("include/constants/test.h"),
-            "#define TEST_CONST 42\n",
-        )
-        .unwrap();
-        let cache_dir = root.join(".rotom/cache");
-
-        let (symbols, rebuilt) =
-            Workspace::load_cached_symbols(&cache_dir, root, &[], GameFamily::Platinum).unwrap();
-        assert!(rebuilt);
-        assert_eq!(symbols.resolve_constant("TEST_CONST"), Some(42));
-
-        let (symbols, rebuilt) =
-            Workspace::load_cached_symbols(&cache_dir, root, &[], GameFamily::Platinum).unwrap();
-        assert!(!rebuilt);
-        assert_eq!(symbols.resolve_constant("TEST_CONST"), Some(42));
-    }
-
-    #[test]
-    fn test_load_cached_symbols_uses_command_database_as_var_flag_fallback() {
-        let dir = tempdir().unwrap();
-        let root = dir.path();
-        write_command_database_var_flag_fixture(root);
-        let cache_dir = root.join(".rotom/cache");
-
-        let (symbols, rebuilt) =
-            Workspace::load_cached_symbols(&cache_dir, root, &[], GameFamily::HGSS).unwrap();
-
-        assert!(rebuilt);
-        assert_eq!(symbols.resolve_constant("VARS_END"), Some(16751));
-        assert_eq!(symbols.resolve_constant("FLAG_MAPTEMP_001"), Some(1));
-
-        let (symbols, rebuilt) =
-            Workspace::load_cached_symbols(&cache_dir, root, &[], GameFamily::HGSS).unwrap();
-
-        assert!(!rebuilt);
-        assert_eq!(symbols.resolve_constant("VARS_END"), Some(16751));
-        assert_eq!(symbols.resolve_constant("FLAG_MAPTEMP_001"), Some(1));
-    }
-
-    #[test]
-    fn test_load_cached_symbols_keeps_header_vars_and_flags_before_command_database_fallback() {
-        let dir = tempdir().unwrap();
-        let root = dir.path();
-        fs::create_dir_all(root.join("include/constants")).unwrap();
-        fs::write(
-            root.join("include/constants/vars.h"),
-            "#define VAR_FROM_HEADER 16384\n",
-        )
-        .unwrap();
-        fs::write(
-            root.join("include/constants/flags.h"),
-            "#define FLAG_FROM_HEADER 1\n",
-        )
-        .unwrap();
-        write_command_database_var_flag_fixture(root);
-        let cache_dir = root.join(".rotom/cache");
-
-        let (symbols, rebuilt) =
-            Workspace::load_cached_symbols(&cache_dir, root, &[], GameFamily::HGSS).unwrap();
-
-        assert!(rebuilt);
-        assert_eq!(symbols.resolve_constant("VAR_FROM_HEADER"), Some(16384));
-        assert_eq!(symbols.resolve_constant("FLAG_FROM_HEADER"), Some(1));
-        assert_eq!(symbols.resolve_constant("VARS_END"), None);
-        assert_eq!(symbols.resolve_constant("FLAG_MAPTEMP_001"), None);
-    }
-
-    #[test]
-    fn test_load_cached_symbols_rebuilds_on_corrupt_or_stale_cache() {
-        let dir = tempdir().unwrap();
-        let root = dir.path();
-        fs::create_dir_all(root.join("include/constants")).unwrap();
-        let header = root.join("include/constants/test.h");
-        fs::write(&header, "#define TEST_CONST 42\n").unwrap();
-        let cache_dir = root.join(".rotom/cache");
-        let cache_path = cache_dir.join("uxie-constants-platinum.bin");
-
-        Workspace::load_cached_symbols(&cache_dir, root, &[], GameFamily::Platinum).unwrap();
-
-        fs::write(&cache_path, b"broken-cache").unwrap();
-        let (symbols, rebuilt) =
-            Workspace::load_cached_symbols(&cache_dir, root, &[], GameFamily::Platinum).unwrap();
-        assert!(rebuilt);
-        assert_eq!(symbols.resolve_constant("TEST_CONST"), Some(42));
-
-        let mut cache = ConstantCache::load(&cache_path).unwrap();
-        cache
-            .file_hashes
-            .insert("include/constants/test.h".to_string(), 0);
-        cache.save(&cache_path).unwrap();
-
-        let (_, rebuilt) =
-            Workspace::load_cached_symbols(&cache_dir, root, &[], GameFamily::Platinum).unwrap();
-        assert!(rebuilt);
-    }
-
-    #[test]
-    fn test_load_cached_symbols_uses_configured_include_roots() {
-        let dir = tempdir().unwrap();
-        let root = dir.path();
-        let custom_root = root.join("custom/constants");
-        fs::create_dir_all(&custom_root).unwrap();
-        fs::write(custom_root.join("test.h"), "#define TEST_CONST 42\n").unwrap();
-        let cache_dir = root.join(".rotom/cache");
-
-        let (symbols, rebuilt) = Workspace::load_cached_symbols(
-            &cache_dir,
-            root,
-            std::slice::from_ref(&custom_root),
-            GameFamily::Platinum,
-        )
-        .unwrap();
-
-        assert!(rebuilt);
-        assert_eq!(symbols.resolve_constant("TEST_CONST"), Some(42));
-    }
-
-    #[test]
-    fn test_load_cached_symbols_rebuilds_when_new_input_file_appears() {
-        let dir = tempdir().unwrap();
-        let root = dir.path();
-        let include_dir = root.join("include/constants");
-        fs::create_dir_all(&include_dir).unwrap();
-        fs::write(include_dir.join("test.h"), "#define TEST_CONST 42\n").unwrap();
-        let cache_dir = root.join(".rotom/cache");
-
-        let (_, rebuilt) =
-            Workspace::load_cached_symbols(&cache_dir, root, &[], GameFamily::Platinum).unwrap();
-        assert!(rebuilt);
-
-        fs::write(include_dir.join("new.h"), "#define NEW_CONST 99\n").unwrap();
-
-        let (symbols, rebuilt) =
-            Workspace::load_cached_symbols(&cache_dir, root, &[], GameFamily::Platinum).unwrap();
-        assert!(rebuilt);
-        assert_eq!(symbols.resolve_constant("NEW_CONST"), Some(99));
-    }
-
-    #[test]
-    fn test_load_cached_symbol_file_supports_txt_py_and_json_sources() {
-        let dir = tempdir().unwrap();
-        let root = dir.path();
-        let txt_path = root.join("custom.txt");
-        let py_path = root.join("custom.py");
-        let json_path = root.join("custom.json");
-
-        fs::write(&txt_path, "TXT_CONST = 7\n").unwrap();
-        fs::write(&py_path, "PY_CONST = 9\n").unwrap();
-        fs::write(&json_path, r#"{ "messages": [ { "id": "MSG_HELLO" } ] }"#).unwrap();
-
-        let mut symbols = SymbolTable::with_source_manager(SourceManager::new());
-        Workspace::load_cached_symbol_file(&mut symbols, &txt_path).unwrap();
-        Workspace::load_cached_symbol_file(&mut symbols, &py_path).unwrap();
-        Workspace::load_cached_symbol_file(&mut symbols, &json_path).unwrap();
-        symbols.resolve_all();
-
-        assert_eq!(symbols.resolve_constant("TXT_CONST"), Some(7));
-        assert_eq!(symbols.resolve_constant("PY_CONST"), Some(9));
-        assert_eq!(symbols.resolve_constant("MSG_HELLO"), Some(0));
-    }
-
-    #[test]
-    fn test_load_cached_symbols_propagates_non_decode_cache_errors() {
-        let dir = tempdir().unwrap();
-        let root = dir.path();
-        fs::create_dir_all(root.join("include/constants")).unwrap();
-        fs::write(
-            root.join("include/constants/test.h"),
-            "#define TEST_CONST 42\n",
-        )
-        .unwrap();
-        let cache_dir = root.join(".rotom/cache");
-        fs::create_dir_all(&cache_dir).unwrap();
-        let cache_path = cache_dir.join("uxie-constants-platinum.bin");
-        fs::write(&cache_path, b"cached").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mut permissions = fs::metadata(&cache_path).unwrap().permissions();
-            permissions.set_mode(0o222);
-            fs::set_permissions(&cache_path, permissions).unwrap();
-        }
-
-        let error = Workspace::load_cached_symbols(&cache_dir, root, &[], GameFamily::Platinum)
-            .unwrap_err();
-
-        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
     }
 
     #[test]

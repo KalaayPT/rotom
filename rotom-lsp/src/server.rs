@@ -139,7 +139,7 @@ impl RotomServer {
         let file_name = path.file_name().and_then(|s| s.to_str());
         if matches!(
             file_name,
-            Some("rotom.toml" | "scripts.order" | "fieldmap.c" | "arm9.bin")
+            Some("rotom.toml" | "scripts.order" | "fieldmap.c" | "arm9.bin" | "mapbuild.stamp")
         ) {
             return true;
         }
@@ -181,6 +181,7 @@ impl RotomServer {
             "**/scripts.order",
             "**/src/fieldmap.c",
             "**/arm9.bin",
+            "**/mapbuild.stamp",
             "**/.rotom/command_database/**/*.json",
             "**/include/**/*.{h,inc,json}",
             "**/generated/**/*.{h,inc,json}",
@@ -913,10 +914,8 @@ mod tests {
             },
             paths: PathsConfig {
                 database_dir: ".rotom/command_database".to_string(),
-                cache_dir: ".rotom/cache".to_string(),
                 status_dir: ".rotom/status".to_string(),
                 source_roots: vec!["scripts".to_string()],
-                include_roots: Vec::new(),
                 binary_roots: Vec::new(),
             },
             database: Some(DatabaseConfig {
@@ -1132,10 +1131,8 @@ mod tests {
             },
             paths: PathsConfig {
                 database_dir: ".rotom/command_database".to_string(),
-                cache_dir: ".rotom/cache".to_string(),
                 status_dir: ".rotom/status".to_string(),
                 source_roots: vec!["scripts".to_string()],
-                include_roots: Vec::new(),
                 binary_roots: Vec::new(),
             },
             database: Some(DatabaseConfig {
@@ -1282,15 +1279,15 @@ mod tests {
         assert!(RotomServer::should_invalidate_project_state(Path::new(
             "generated/events.inc"
         )));
+        assert!(RotomServer::should_invalidate_project_state(Path::new(
+            "build/res/field/maps/mapbuild.stamp"
+        )));
     }
 
     #[test]
-    fn should_not_invalidate_project_state_for_status_or_cache_outputs() {
+    fn should_not_invalidate_project_state_for_status_outputs() {
         assert!(!RotomServer::should_invalidate_project_state(Path::new(
             ".rotom/status/compile_state.json"
-        )));
-        assert!(!RotomServer::should_invalidate_project_state(Path::new(
-            ".rotom/cache/include-cache.json"
         )));
     }
 
@@ -1323,6 +1320,7 @@ mod tests {
                 "**/scripts.order",
                 "**/src/fieldmap.c",
                 "**/arm9.bin",
+                "**/mapbuild.stamp",
                 "**/.rotom/command_database/**/*.json",
                 "**/include/**/*.{h,inc,json}",
                 "**/generated/**/*.{h,inc,json}",

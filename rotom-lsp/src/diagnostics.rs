@@ -63,7 +63,13 @@ fn compute_diagnostics_inner(
     let mut errors = std::mem::take(&mut parser.errors);
 
     let mut warnings = Vec::new();
-    if let (Some(ast), Some(project)) = (ast.as_ref(), project) {
+    if let Some(error) = project.and_then(rotom::ProjectContext::load_error) {
+        // Without the project's constants, every use of one would be reported as undefined.
+        errors.push(CompileError::Analysis {
+            span: 0..0,
+            message: error.to_string(),
+        });
+    } else if let (Some(ast), Some(project)) = (ast.as_ref(), project) {
         let mut file_constants = project.project_constants().clone();
         if (source.contains("#include") || source.contains("#define"))
             && let Some(script_dir) = source_path.and_then(Path::parent)
@@ -356,6 +362,44 @@ Handle:
         let diagnostics = compute_diagnostics(source, Some(&project), Some(&source_path));
 
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    }
+
+    #[test]
+    fn unbuilt_project_reports_only_that_it_needs_a_build() {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(temp.path().join("res/field")).unwrap();
+        std::fs::write(temp.path().join("res/field/scripts.order"), "").unwrap();
+        let config = format!(
+            r#"
+format_version = 1
+
+[project]
+name = "test"
+
+[workspace]
+project_type = "decomp"
+game_family = "Platinum"
+
+[paths]
+database_dir = ".rotom/command_database"
+status_dir = ".rotom/status"
+source_roots = []
+binary_roots = []
+
+[database]
+default_file = {:?}
+"#,
+            DatabaseV2::test_platinum_path()
+        );
+        std::fs::write(temp.path().join("rotom.toml"), config).unwrap();
+        let config = rotom::project::config::load_config(temp.path()).unwrap();
+        let project = rotom::ProjectContext::load_tolerant(temp.path(), &config).unwrap();
+        let source = "script Test #1:\n    SetFlag FLAG_FROM_HEADER\n    End\n";
+
+        let diagnostics = compute_diagnostics(source, Some(&project), None);
+
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+        assert!(diagnostics[0].message.contains("run `make` first"));
     }
 
     #[test]

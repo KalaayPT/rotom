@@ -530,10 +530,8 @@ fn test_roundtrip_diamond_decomp() {
         },
         paths: PathsConfig {
             database_dir: ".rotom/command_database".to_string(),
-            cache_dir: ".rotom/cache".to_string(),
             status_dir: ".rotom/status".to_string(),
             source_roots: vec!["scripts".to_string()],
-            include_roots: Vec::new(),
             binary_roots: vec!["binaries".to_string()],
         },
         database: Some(DatabaseConfig {

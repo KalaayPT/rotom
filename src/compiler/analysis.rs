@@ -657,6 +657,15 @@ impl<'a> Analyzer<'a> {
         None
     }
 
+    /// Suffix for undefined symbol errors in projects where headers define constants.
+    fn missing_include_hint(&self) -> &'static str {
+        if self.constants.is_some_and(ConstantDb::resolves_includes) {
+            ". Did you forget to include a header?"
+        } else {
+            ""
+        }
+    }
+
     /// Look up a command in the database
     fn get_command(&self, name: &str) -> Option<&Command> {
         self.database?.get_command(name).ok()
@@ -806,7 +815,10 @@ impl<'a> Analyzer<'a> {
                 )),
                 None => Err(analysis_error(
                     subject.span.clone(),
-                    format!("Undefined symbol '{}' in match subject", name),
+                    format!(
+                        "Undefined symbol '{name}' in match subject{}",
+                        self.missing_include_hint()
+                    ),
                 )),
             },
             ExpressionKind::Number(n) => {
@@ -1154,7 +1166,7 @@ impl<'a> Analyzer<'a> {
                 if self.resolve_symbol(name).is_none() {
                     return Err(analysis_error(
                         expr.span.clone(),
-                        format!("Undefined symbol: '{}'", name),
+                        format!("Undefined symbol: '{name}'{}", self.missing_include_hint()),
                     ));
                 }
             }

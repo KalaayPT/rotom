@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use snafu::ResultExt;
 use uxie::Workspace;
-use xxhash_rust::xxh3::xxh3_64;
+use xxhash_rust::xxh3::{Xxh3, xxh3_64};
 
 use super::config::{ProjectTypeConfig, RotomConfig};
 use super::error::{IoSnafu, ProjectError, Result};
@@ -62,8 +62,8 @@ pub struct ProjectContext {
     db: Arc<DatabaseV2>,
     project_constants: ConstantDb,
     workspace: Option<Arc<Workspace>>,
+    load_error: Option<String>,
     database_hash: u64,
-    constant_cache_rebuilt: bool,
     global_script_files: HashMap<u16, IndexedGlobalScriptFile>,
     global_script_errors: HashMap<u16, String>,
     global_script_file_ids_by_path: HashMap<PathBuf, u16>,
@@ -73,7 +73,7 @@ impl ProjectContext {
     /// Load all required project resources, returning errors for incomplete project state.
     ///
     /// # Errors
-    /// Returns an error when configured database, constants, cache, or required
+    /// Returns an error when configured database, constants, or required
     /// workspace resources cannot be loaded.
     pub fn load(root: &Path, config: &RotomConfig) -> Result<Self> {
         Self::load_inner(root, config, false, false)
@@ -82,7 +82,7 @@ impl ProjectContext {
     /// Load project resources while tolerating unavailable optional workspace data.
     ///
     /// Configuration and the command database remain required. Failures in
-    /// project constants, cached symbols, and workspace enrichment are ignored.
+    /// project constants and workspace enrichment are ignored.
     ///
     /// # Errors
     /// Returns an error when the command database is missing or unreadable.
@@ -117,8 +117,8 @@ impl ProjectContext {
             db,
             project_constants,
             workspace,
+            load_error: None,
             database_hash: 0,
-            constant_cache_rebuilt: false,
             global_script_files,
             global_script_errors,
             global_script_file_ids_by_path,
@@ -154,34 +154,8 @@ impl ProjectContext {
             }
         }
 
-        let mut constant_cache_rebuilt = false;
+        let mut load_error = None;
         let workspace = match config.workspace.project_type {
-            ProjectTypeConfig::Decomp => {
-                if let Some(game_family) = config.game_family() {
-                    match Workspace::load_cached_symbols(
-                        &config.cache_dir(root),
-                        root,
-                        &config.include_roots(root),
-                        game_family,
-                    ) {
-                        Ok((symbols, rebuilt)) => {
-                            project_constants.load_decomp_symbols(root, (*symbols).clone());
-                            constant_cache_rebuilt = rebuilt;
-                        }
-                        Err(_) if tolerant => {}
-                        Err(source) => {
-                            return Err(ProjectError::Io {
-                                action: "Failed to load constant cache",
-                                path: config.cache_dir(root),
-                                source,
-                            });
-                        }
-                    }
-                } else if !tolerant {
-                    return Err(ProjectError::MissingGameFamily);
-                }
-                open_workspace(root, config, optional_workspace)?
-            }
             ProjectTypeConfig::Dspre => {
                 let workspace = open_workspace(root, config, optional_workspace)?;
                 let family = workspace
@@ -199,25 +173,35 @@ impl ProjectContext {
                 }
                 workspace
             }
-            ProjectTypeConfig::HgEngine => {
+            ProjectTypeConfig::Decomp | ProjectTypeConfig::HgEngine => {
+                let is_decomp = config.workspace.project_type == ProjectTypeConfig::Decomp;
+                if is_decomp && !tolerant && config.game_family().is_none() {
+                    return Err(ProjectError::MissingGameFamily);
+                }
                 let mut workspace = match Workspace::open(root) {
                     Ok(workspace) => Some(workspace),
-                    Err(_) if tolerant => None,
                     Err(source) => {
-                        return Err(ProjectError::Io {
-                            action: "Failed to open HgEngine workspace",
+                        let error = ProjectError::Io {
+                            action: "Failed to open project",
                             path: root.to_path_buf(),
                             source,
-                        });
+                        };
+                        if !tolerant {
+                            return Err(error);
+                        }
+                        load_error = Some(error.to_string());
+                        None
                     }
                 };
                 if let Some(workspace) = workspace.as_mut() {
-                    let loaded = workspace.load_hg_engine_constants();
-                    if !tolerant {
-                        loaded.context(IoSnafu {
-                            action: "Failed to load HgEngine constants",
-                            path: root.to_path_buf(),
-                        })?;
+                    if !is_decomp {
+                        let loaded = workspace.load_hg_engine_constants();
+                        if !tolerant {
+                            loaded.context(IoSnafu {
+                                action: "Failed to load HgEngine constants",
+                                path: root.to_path_buf(),
+                            })?;
+                        }
                     }
                     project_constants.load_decomp_symbols(root, (*workspace.symbols).clone());
                 }
@@ -239,8 +223,8 @@ impl ProjectContext {
             db,
             project_constants,
             workspace,
+            load_error,
             database_hash,
-            constant_cache_rebuilt,
             global_script_files,
             global_script_errors,
             global_script_file_ids_by_path,
@@ -272,14 +256,40 @@ impl ProjectContext {
         self.workspace.as_deref()
     }
 
+    /// Return why a tolerant load left out the project's constants, if it did.
+    pub fn load_error(&self) -> Option<&str> {
+        self.load_error.as_deref()
+    }
+
     /// Return the hash of the loaded command database file.
     pub(crate) fn database_hash(&self) -> u64 {
         self.database_hash
     }
 
-    /// Return whether loading rebuilt the project constant cache.
-    pub(crate) fn constant_cache_rebuilt(&self) -> bool {
-        self.constant_cache_rebuilt
+    /// Hash the headers every script in the project shares.
+    ///
+    /// Returns 0 for projects without shared headers.
+    pub(crate) fn hash_shared_headers(&self) -> Result<u64> {
+        let paths = self.project_constants.shared_file_paths();
+        if paths.is_empty() {
+            return Ok(0);
+        }
+
+        let root = self.root.canonicalize().context(IoSnafu {
+            action: "Failed to resolve",
+            path: self.root.clone(),
+        })?;
+        let mut hasher = Xxh3::new();
+        for path in paths {
+            let bytes = std::fs::read(&path).context(IoSnafu {
+                action: "Failed to hash header",
+                path: path.clone(),
+            })?;
+            let relative = path.strip_prefix(&root).unwrap_or(&path);
+            hasher.update(relative.to_string_lossy().as_bytes());
+            hasher.update(&xxh3_64(&bytes).to_le_bytes());
+        }
+        Ok(hasher.digest())
     }
 
     /// Resolve a canonical range module or filename-stem alias and public label.
@@ -665,10 +675,8 @@ mod tests {
             },
             paths: PathsConfig {
                 database_dir: database_dir.to_string(),
-                cache_dir: ".rotom/cache".to_string(),
                 status_dir: ".rotom/status".to_string(),
                 source_roots: vec!["scripts".to_string()],
-                include_roots: Vec::new(),
                 binary_roots: Vec::new(),
             },
             database: Some(DatabaseConfig {

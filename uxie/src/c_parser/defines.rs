@@ -1,11 +1,10 @@
-use bitcode::{Decode, Encode};
 use dashmap::DashMap;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::hash::BuildHasher;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Encode, Decode)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CDefine {
     pub name: String,
     pub value: String,
@@ -13,7 +12,7 @@ pub struct CDefine {
     pub resolved: Option<i64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Encode, Decode)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CFunctionMacro {
     pub name: String,
     pub params: Vec<String>,

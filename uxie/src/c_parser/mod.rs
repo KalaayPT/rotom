@@ -8,7 +8,6 @@
 //! - Unsupported constructs (for example ternary, assignment, or unsupported macros) fail explicitly
 
 pub mod armips_equ;
-pub mod constant_cache;
 pub mod defines;
 pub mod enums;
 pub mod includes;
@@ -20,7 +19,6 @@ mod tests;
 pub use armips_equ::parse_armips_equ_dir;
 pub use armips_equ::parse_armips_equ_dirs;
 
-pub use constant_cache::{ConstantCache, SymbolSnapshot};
 pub use defines::{CDefine, parse_and_resolve_defines, parse_defines, parse_value};
 pub use enums::{CEnum, CEnumVariant, parse_enum};
 pub use source_manager::SourceManager;

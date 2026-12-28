@@ -394,17 +394,11 @@ pub fn convert_project(
     let mut dspre_workspace = None;
     match config.workspace.project_type {
         ProjectTypeConfig::Decomp => {
-            if let Some(game_family) = config.game_family() {
-                let include_roots = config.include_roots(root);
-                if let Ok((symbols, _)) = Workspace::load_cached_symbols(
-                    &config.cache_dir(root),
-                    root,
-                    &include_roots,
-                    game_family,
-                ) {
-                    let _ = constants.load_decomp_symbols(root, (*symbols).clone());
-                }
-            }
+            let workspace = Workspace::open(root).context(IoSnafu {
+                action: "Failed to open project",
+                path: root.to_path_buf(),
+            })?;
+            let _ = constants.load_decomp_symbols(root, (*workspace.symbols).clone());
         }
         ProjectTypeConfig::Dspre => {
             let (family, language) = match Workspace::open(root) {
@@ -566,7 +560,7 @@ pub fn convert_project(
 
     if !options.dry_run && !dspre_from_binary_successes.is_empty() {
         let db_hash = dspre_db_hash.expect("DSPRE convert records DB hash above");
-        update_decompile_state(root, config, db_hash, &dspre_from_binary_successes, true)?;
+        update_decompile_state(root, config, db_hash, 0, &dspre_from_binary_successes, true)?;
     }
 
     if !options.dry_run {
@@ -644,6 +638,7 @@ mod tests {
         WorkspaceConfig,
     };
     use crate::project::error::ProjectError;
+    use crate::tests::write_test_decomp_project;
     use crate::{BinaryQuirk, CompileContext, ConstantDb, DatabaseV2, ProjectContext, compile};
     use std::fs;
     use std::path::Path;
@@ -702,10 +697,8 @@ mod tests {
             },
             paths: PathsConfig {
                 database_dir: ".rotom/command_database".to_string(),
-                cache_dir: ".rotom/cache".to_string(),
                 status_dir: ".rotom/status".to_string(),
                 source_roots: vec!["scripts".to_string()],
-                include_roots: Vec::new(),
                 binary_roots: vec!["unpacked/scripts".to_string()],
             },
             database: Some(DatabaseConfig {
@@ -726,10 +719,8 @@ mod tests {
             },
             paths: PathsConfig {
                 database_dir: ".rotom/command_database".to_string(),
-                cache_dir: ".rotom/cache".to_string(),
                 status_dir: ".rotom/status".to_string(),
                 source_roots: vec!["res/field/scripts".to_string()],
-                include_roots: vec!["include".to_string()],
                 binary_roots: vec!["res/field/scripts".to_string()],
             },
             database: None,
@@ -944,8 +935,8 @@ mod tests {
     fn convert_project_prepends_global_include_when_missing() {
         let dir = tempdir().unwrap();
         let root = dir.path();
+        write_test_decomp_project(root);
         let source_dir = root.join("res/field/scripts");
-        fs::create_dir_all(&source_dir).unwrap();
         fs::write(
             source_dir.join("test.s"),
             "ScriptEntry Test\nScriptEntryEnd\n\nTest:\n\tEnd\n",
@@ -971,8 +962,8 @@ mod tests {
     fn convert_project_writes_levelscript_json_and_tracks_padding() {
         let dir = tempdir().unwrap();
         let root = dir.path();
+        write_test_decomp_project(root);
         let source_dir = root.join("res/field/scripts");
-        fs::create_dir_all(&source_dir).unwrap();
         fs::write(
             source_dir.join("town_init_main.s"),
             "InitScriptEntry_OnTransition 1\n\
@@ -1026,10 +1017,8 @@ InitScriptEnd\n\
             },
             paths: PathsConfig {
                 database_dir: ".rotom/command_database".to_string(),
-                cache_dir: ".rotom/cache".to_string(),
                 status_dir: ".rotom/status".to_string(),
                 source_roots: vec!["res/field/scripts".to_string()],
-                include_roots: Vec::new(),
                 binary_roots: vec!["res/field/scripts".to_string()],
             },
             database: None,
