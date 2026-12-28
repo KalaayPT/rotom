@@ -1185,7 +1185,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs a built pokeplatinum fixture"]
     fn integration_platinum_provider_alignment_real_fixtures() {
         assert_provider_alignment_real_fixtures(
             "dspre/pt_DSPRE_contents",
@@ -1239,7 +1238,7 @@ mod tests {
         };
 
         let dspre_provider = Arm9Provider::new(&arm9_path, arm9_offset, expected_map_count, family);
-        let decomp_provider = DecompProvider::new(&decomp_path, SymbolTable::new(), family);
+        let decomp_provider = crate::Workspace::open(&decomp_path).unwrap().provider;
 
         let dspre_count = dspre_provider.get_map_header_count().unwrap();
         let decomp_count = decomp_provider.get_map_header_count().unwrap();

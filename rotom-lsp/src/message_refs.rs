@@ -41,6 +41,7 @@ pub fn collect_message_refs(
     };
     let script_path =
         std::fs::canonicalize(script_path).unwrap_or_else(|_| script_path.to_path_buf());
+    let script_name = workspace.script_name(&script_path);
     let map = SourceMap::new(source);
     let mut refs = Vec::new();
     walk_commands(&ast.items, &mut |stmt| {
@@ -62,7 +63,7 @@ pub fn collect_message_refs(
                 &ast.items,
                 byte_offset,
                 workspace,
-                script_path.file_stem().and_then(|s| s.to_str()),
+                script_name.as_deref(),
                 constants,
             ) else {
                 continue;

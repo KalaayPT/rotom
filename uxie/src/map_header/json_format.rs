@@ -156,6 +156,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "waits on an upstream pokeplatinum fix to its map header music names"]
     fn integration_dspre_map_header_jubilife() {
         use crate::GameFamily;
         use crate::provider::{Arm9Provider, DataProvider};

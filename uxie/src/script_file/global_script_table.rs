@@ -1359,7 +1359,6 @@ const struct ScriptBankMapping sScriptBankMapping[30] = {
     }
 
     #[test]
-    #[ignore = "needs a built pokeplatinum fixture"]
     fn test_platinum_decomp_real_fixture_matches_hardcoded_table() {
         let Some(decomp_root) = crate::test_env::fixture_path(
             "decomp/pokeplatinum",

@@ -56,7 +56,7 @@ impl ScriptTable {
     ///
     /// Each line in the file becomes a script name, with its line number
     /// (0-indexed) as the file ID. Empty lines and lines starting with `#`
-    /// are skipped. Each script's source (`.s` / `.rotom`) is looked up next
+    /// are skipped. Each script's source (`.s` / `.rotom` / `.json`) is looked up next
     /// to the order file: `maps/<map>/scripts` for `scripts_<map>`,
     /// `maps/<map>/init` for `scripts_init_<map>`, or the shared
     /// `scripts/<name>` for `scripts_<name>`. The path of any such file found
@@ -85,7 +85,7 @@ impl ScriptTable {
                     let files: Vec<PathBuf> = order_member_sources(dir, name)
                         .into_iter()
                         .flat_map(|(dir, stem)| {
-                            ["rotom", "s"].map(|ext| dir.join(format!("{stem}.{ext}")))
+                            ["rotom", "json", "s"].map(|ext| dir.join(format!("{stem}.{ext}")))
                         })
                         .filter(|file| file.is_file())
                         .collect();
@@ -291,6 +291,23 @@ impl ScriptTable {
         self.order_path.as_deref()
     }
 
+    /// Returns where the `.rotom` source of `scripts.order` member `name` belongs.
+    ///
+    /// Follows the member's current source if it has one. Otherwise picks the
+    /// map's directory if that exists, or the shared `scripts` directory.
+    /// Returns `None` without an order file or for names no source can have.
+    pub fn order_source_path(&self, name: &str) -> Option<PathBuf> {
+        if let Some(path) = self.get_id(name).and_then(|id| self.get_path(id)) {
+            return Some(path.with_extension("rotom"));
+        }
+        let sources = order_member_sources(self.order_path()?.parent()?, name);
+        let (dir, stem) = sources
+            .iter()
+            .find(|(dir, _)| dir.is_dir())
+            .or(sources.last())?;
+        Some(dir.join(format!("{stem}.rotom")))
+    }
+
     /// Returns all script names in order by file ID.
     pub fn get_all_names(&self) -> &[String] {
         &self.names
@@ -303,14 +320,28 @@ fn order_member_sources(dir: &Path, name: &str) -> Vec<(PathBuf, String)> {
     let Some(stem) = name.strip_prefix("scripts_") else {
         return Vec::new();
     };
-    let mut sources = vec![
-        (dir.join("maps").join(stem), "scripts".to_string()),
-        (dir.join("scripts"), stem.to_string()),
-    ];
+    let mut sources = vec![(dir.join("maps").join(stem), "scripts".to_string())];
     if let Some(map) = stem.strip_prefix("init_") {
         sources.push((dir.join("maps").join(map), "init".to_string()));
     }
+    sources.push((dir.join("scripts"), stem.to_string()));
     sources
+}
+
+/// Name of the `scripts.order` member built from source `path`, the inverse of
+/// [`order_member_sources`]. Returns `None` for files that are not scripts,
+/// such as a map's `header.json`.
+pub(crate) fn order_member_name(path: &Path) -> Option<String> {
+    let stem = path.file_stem()?.to_str()?;
+    let dir = path.parent()?;
+    let dir_name = dir.file_name()?.to_str()?;
+    let in_maps = dir.parent().is_some_and(|parent| parent.ends_with("maps"));
+    match (in_maps, dir_name, stem) {
+        (true, map, "scripts") => Some(format!("scripts_{map}")),
+        (true, map, "init") => Some(format!("scripts_init_{map}")),
+        (false, "scripts", name) => Some(format!("scripts_{name}")),
+        _ => None,
+    }
 }
 
 fn parse_hgss_script_filename(file_name: &str) -> Result<Option<(usize, String)>, String> {
@@ -569,7 +600,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs a built pokeplatinum fixture"]
     fn integration_load_order_file_platinum_real_fixture() {
         let Some(root) = crate::test_env::fixture_path(
             "decomp/pokeplatinum",

@@ -7,6 +7,7 @@ use crate::c_parser::{SourceManager, SymbolTable};
 use crate::game::{Game, GameFamily, GameLanguage};
 use crate::provider::{Arm9Provider, DataProvider, DecompProvider};
 use crate::rom_header::RomHeader;
+use crate::script_file::script_table::order_member_name;
 use crate::script_file::{GlobalScriptTable, MapScriptInfo, ScriptResolution, ScriptTable};
 use crate::text_bank::{GameStrings, TextBankTable};
 use dashmap::DashMap;
@@ -271,6 +272,24 @@ impl Workspace {
         self.global_script_table
             .find_by_script_file_id(file_id as u16)
             .map(|e| e.text_archive_id)
+    }
+
+    /// Whether this is a pokeplatinum project, whose build names each script
+    /// after its map instead of its source file.
+    pub fn is_platinum_decomp(&self) -> bool {
+        self.project_type == ProjectType::Decomp && self.family == GameFamily::Platinum
+    }
+
+    /// Returns the name of the script file built from source `path`.
+    ///
+    /// This is its `scripts.order` name in Platinum decomps and its file stem
+    /// elsewhere. Returns `None` for files that are not scripts.
+    pub fn script_name(&self, path: &Path) -> Option<String> {
+        if self.is_platinum_decomp() {
+            order_member_name(path)
+        } else {
+            Some(path.file_stem()?.to_str()?.to_string())
+        }
     }
 
     /// Returns the on-disk source path for a script file ID.
@@ -2516,7 +2535,28 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs a built pokeplatinum fixture"]
+    fn integration_platinum_map_script_uses_its_maps_text_archive() {
+        let Some(root) = crate::test_env::fixture_path(
+            "decomp/pokeplatinum",
+            "map script text archive test (Platinum decomp)",
+        ) else {
+            return;
+        };
+        let ws = Workspace::open(&root).unwrap();
+
+        let name = ws
+            .script_name(&root.join("res/field/maps/jubilife_city/scripts.rotom"))
+            .unwrap();
+        let archive = ws.text_archive_for_script_file(&name).map(i64::from);
+
+        assert!(archive.is_some());
+        assert_eq!(
+            archive,
+            ws.symbols.resolve_constant("TEXT_BANK_JUBILIFE_CITY")
+        );
+    }
+
+    #[test]
     fn integration_open_platinum_decomp_real_fixture() {
         let Some(root) = crate::test_env::fixture_path(
             "decomp/pokeplatinum",

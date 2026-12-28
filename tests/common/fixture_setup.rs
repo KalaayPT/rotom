@@ -10,14 +10,14 @@ pub fn fixture_root() -> PathBuf {
 
 static FIXTURE_INIT: Once = Once::new();
 
-/// Ensure all decomp fixtures are present. Auto-clones via git if missing.
+/// Ensure all decomp fixtures are present and built. Auto-clones via git if missing.
 ///
 /// Assembly fixtures use the revision recorded in the embedded command database.
 /// If that revision is absent, use the fixture pin and print a warning.
 /// Binary-only fixtures use their version-controlled pin.
 ///
 /// Uses `std::sync::Once` so that even when `cargo test` runs tests in
-/// parallel within the same binary, git operations happen exactly once.
+/// parallel within the same binary, git and build operations happen exactly once.
 pub fn ensure_decomp_fixtures() {
     FIXTURE_INIT.call_once(|| {
         let root = fixture_root();
@@ -41,15 +41,16 @@ pub fn ensure_decomp_fixtures() {
             });
 
             let dest = root.join("decomp").join(pin.name);
-            if dest.exists() {
-                match verify_commit(&dest, commit) {
-                    Ok(true) => continue,
+            let checked_out = dest.exists()
+                && match verify_commit(&dest, commit) {
+                    Ok(true) => true,
                     Ok(false) => {
                         eprintln!(
                             "[fixtures] {} commit mismatch — removing and re-cloning",
                             pin.name
                         );
                         std::fs::remove_dir_all(&dest).ok();
+                        false
                     }
                     Err(e) => {
                         eprintln!(
@@ -57,18 +58,24 @@ pub fn ensure_decomp_fixtures() {
                             pin.name, e
                         );
                         std::fs::remove_dir_all(&dest).ok();
+                        false
                     }
-                }
+                };
+
+            if !checked_out {
+                println!(
+                    "[fixtures] Cloning {} into {}",
+                    pin.repo_url,
+                    dest.display()
+                );
+                clone_or_die(pin.repo_url, &dest);
+                checkout_or_die(&dest, commit);
+                println!("[fixtures] {} ready at {}", pin.name, commit);
             }
 
-            println!(
-                "[fixtures] Cloning {} into {}",
-                pin.repo_url,
-                dest.display()
-            );
-            clone_or_die(pin.repo_url, &dest);
-            checkout_or_die(&dest, commit);
-            println!("[fixtures] {} ready at {}", pin.name, commit);
+            for command in pin.build {
+                run_or_die(&dest, command);
+            }
         }
     });
 }
@@ -132,11 +139,25 @@ fn checkout_or_die(path: &Path, commit: &str) {
     );
 }
 
+fn run_or_die(path: &Path, command: &[&str]) {
+    let status = Command::new(command[0])
+        .args(&command[1..])
+        .current_dir(path)
+        .status()
+        .unwrap_or_else(|e| panic!("Failed to run `{}`: {}", command.join(" "), e));
+    assert!(
+        status.success(),
+        "`{}` failed in {}",
+        command.join(" "),
+        path.display()
+    );
+}
+
 /// Return a persistent temp directory for project lifecycle tests.
 /// These are NOT auto-deleted so you can inspect uxie/rotom artifacts.
 #[allow(dead_code)]
 pub fn persistent_test_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir()
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join("rotom_lifecycle_tests")
         .join(name);
     if dir.exists() {

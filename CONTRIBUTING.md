@@ -52,6 +52,8 @@ gitignored). The test harness obtains them as follows:
   `pokeplatinum` and `pokeheartgold` are checked out at the `decomp_commit` of the
   pinned database, so bumping the `scrcmd-database` submodule moves them too.
   `pokediamond`'s pin lives in `tests/common/fixture_pins.rs`.
+  The tests also build `pokeplatinum`'s map data, which needs the packages listed in
+  its [INSTALL.md](https://github.com/pret/pokeplatinum/blob/main/INSTALL.md).
 - **DSPRE fixtures** must be supplied manually under
   `tests/fixtures/dspre/<game>_DSPRE_contents/`. Tests that need them are skipped
   when the tree is absent, so a fresh clone still passes the rest of the suite.

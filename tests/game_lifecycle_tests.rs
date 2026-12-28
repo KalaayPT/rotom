@@ -41,6 +41,12 @@ use common::fixture_setup::{
     dspre_fixture_root, ensure_decomp_fixtures, fixture_root, persistent_test_dir,
 };
 
+/// Where rotom writes compiled Platinum decomp scripts.
+const PLATINUM_BINARY_ROOT: &str = "build/res/field/maps/scripts.p";
+
+/// Where rotom writes compiled `HeartGold` decomp scripts, next to their sources.
+const HEARTGOLD_BINARY_ROOT: &str = "files/fielddata/script/scr_seq";
+
 // ── CLI helpers ────────────────────────────────────────────────────────────────
 
 fn rotom_bin() -> Command {
@@ -55,11 +61,15 @@ fn run_rotom(args: &[&str], cwd: &Path) -> Result<String, String> {
     // the shared default directory (~/.local/share/rotom/databases).
     let cache_dir = cwd.file_name().map_or_else(
         || {
-            std::env::temp_dir()
+            Path::new(env!("CARGO_TARGET_TMPDIR"))
                 .join("rotom_test_cache")
                 .join("default")
         },
-        |n| std::env::temp_dir().join("rotom_test_cache").join(n),
+        |n| {
+            Path::new(env!("CARGO_TARGET_TMPDIR"))
+                .join("rotom_test_cache")
+                .join(n)
+        },
     );
     cmd.env("XDG_DATA_HOME", &cache_dir);
     let output = cmd
@@ -113,11 +123,18 @@ fn copy_fixture(src: &Path, dst: &Path) {
 
 /// Copy `fixture` into the isolated directory for `test_name` and compile it.
 ///
-/// Run init, conversion, and compilation in the copy, then return its path.
-fn compile_decomp_fixture(fixture: &str, test_name: &str) -> PathBuf {
+/// Remove the binaries the hash check reads from `binary_root`, run init,
+/// conversion, and compilation in the copy, then return its path.
+fn compile_decomp_fixture(
+    fixture: &str,
+    test_name: &str,
+    binary_root: &str,
+    binary_ext: Option<&str>,
+) -> PathBuf {
     ensure_decomp_fixtures();
     let project = persistent_test_dir(test_name);
     copy_fixture(&fixture_root().join("decomp").join(fixture), &project);
+    remove_checked_binaries(&project.join(binary_root), binary_ext);
 
     run_rotom(&["init", "--non-interactive"], &project).expect("baseline init failed");
     run_rotom(&["convert", "--non-interactive"], &project).expect("baseline conversion failed");
@@ -172,6 +189,45 @@ fn parse_manifest_by_stem(manifest: &str) -> HashMap<String, String> {
     map
 }
 
+/// Whether the hash checks read `path` for the given `binary_ext`.
+fn is_checked_binary(path: &Path, binary_ext: Option<&str>) -> bool {
+    path.is_file()
+        && match binary_ext {
+            Some(ext) => path.extension().is_some_and(|e| e == ext),
+            None => path.extension().is_none(),
+        }
+}
+
+/// Delete the files the hash checks would read in `binary_root`.
+///
+/// The Platinum decomp's build writes its own binaries there, and they already
+/// match the known hashes. Removing them makes the check fail when rotom
+/// doesn't write a file.
+fn remove_checked_binaries(binary_root: &Path, binary_ext: Option<&str>) {
+    let Ok(entries) = std::fs::read_dir(binary_root) else {
+        return;
+    };
+    for path in entries.flatten().map(|entry| entry.path()) {
+        if is_checked_binary(&path, binary_ext) {
+            std::fs::remove_file(&path).expect("remove binary failed");
+        }
+    }
+}
+
+/// Delete the converted Platinum sources, so a rebuild can only use what
+/// decompilation writes.
+fn remove_platinum_sources(project: &Path) {
+    std::fs::remove_dir_all(project.join("res/field/scripts")).expect("remove scripts failed");
+    for map in std::fs::read_dir(project.join("res/field/maps"))
+        .expect("read maps failed")
+        .flatten()
+    {
+        for source in ["scripts.rotom", "init.json"] {
+            std::fs::remove_file(map.path().join(source)).ok();
+        }
+    }
+}
+
 /// Walk `binary_root` and assert every file's SHA256 matches `expected_by_stem`.
 ///
 /// `binary_ext`:
@@ -194,14 +250,7 @@ fn verify_compiled_binaries(
         .flatten()
     {
         let path = entry.path();
-        if !path.is_file() {
-            continue;
-        }
-        let has_expected_ext = match binary_ext {
-            Some(ext) => path.extension().is_some_and(|e| e == ext),
-            None => path.extension().is_none(),
-        };
-        if !has_expected_ext {
+        if !is_checked_binary(&path, binary_ext) {
             continue;
         }
         let stem = path
@@ -250,11 +299,15 @@ fn run_rotom_raw(args: &[&str], cwd: &Path) -> (bool, String, String) {
     cmd.current_dir(cwd);
     let cache_dir = cwd.file_name().map_or_else(
         || {
-            std::env::temp_dir()
+            Path::new(env!("CARGO_TARGET_TMPDIR"))
                 .join("rotom_test_cache")
                 .join("default")
         },
-        |n| std::env::temp_dir().join("rotom_test_cache").join(n),
+        |n| {
+            Path::new(env!("CARGO_TARGET_TMPDIR"))
+                .join("rotom_test_cache")
+                .join(n)
+        },
     );
     cmd.env("XDG_DATA_HOME", &cache_dir);
     let output = cmd.output().expect("Failed to spawn rotom");
@@ -333,14 +386,7 @@ fn print_hash_report(
     if binary_root.exists() {
         for entry in std::fs::read_dir(binary_root).expect("read_dir").flatten() {
             let path = entry.path();
-            if !path.is_file() {
-                continue;
-            }
-            let has_expected_ext = match binary_ext {
-                Some(ext) => path.extension().is_some_and(|e| e == ext),
-                None => path.extension().is_none(),
-            };
-            if !has_expected_ext {
+            if !is_checked_binary(&path, binary_ext) {
                 continue;
             }
             let stem = path
@@ -408,19 +454,19 @@ fn print_hash_report(
 
 /// Pokeplatinum: init → convert (.s → .rotom/.json) → compile → verify hashes.
 ///
-/// Binary output: extensionless files under `build/res/field/scripts/scr_seq.narc.p/`.
+/// Binary output: extensionless files under `build/res/field/maps/scripts.p/`.
 /// Known hashes: vendored SHA-256 manifest of pokeplatinum compiled binaries.
 #[test]
-#[ignore = "needs a built pokeplatinum fixture"]
 fn test_lifecycle_platinum_decomp() {
-    let project = compile_decomp_fixture("pokeplatinum", "lifecycle_platinum_decomp");
-
-    let expected = parse_manifest_by_stem(known_hashes::POKEPLATINUM_FIELD_SCRIPT_HASHES);
-    verify_compiled_binaries(
-        &project.join("build/res/field/scripts/scr_seq.narc.p"),
-        &expected,
+    let project = compile_decomp_fixture(
+        "pokeplatinum",
+        "lifecycle_platinum_decomp",
+        PLATINUM_BINARY_ROOT,
         None,
     );
+
+    let expected = parse_manifest_by_stem(known_hashes::POKEPLATINUM_FIELD_SCRIPT_HASHES);
+    verify_compiled_binaries(&project.join(PLATINUM_BINARY_ROOT), &expected, None);
 }
 
 /// Pokeheartgold: init → convert (.s → .rotom/.json) → compile → verify hashes.
@@ -429,25 +475,31 @@ fn test_lifecycle_platinum_decomp() {
 /// Known hashes: vendored SHA-256 manifest of pokeheartgold compiled binaries.
 #[test]
 fn test_lifecycle_heartgold_decomp() {
-    let project = compile_decomp_fixture("pokeheartgold", "lifecycle_heartgold_decomp");
-
-    let expected = parse_manifest_by_stem(known_hashes::POKEHEARTGOLD_FIELD_SCRIPT_HASHES);
-    verify_compiled_binaries(
-        &project.join("files/fielddata/script/scr_seq"),
-        &expected,
+    let project = compile_decomp_fixture(
+        "pokeheartgold",
+        "lifecycle_heartgold_decomp",
+        HEARTGOLD_BINARY_ROOT,
         Some("bin"),
     );
+
+    let expected = parse_manifest_by_stem(known_hashes::POKEHEARTGOLD_FIELD_SCRIPT_HASHES);
+    verify_compiled_binaries(&project.join(HEARTGOLD_BINARY_ROOT), &expected, Some("bin"));
 }
 
 /// Verify a Platinum binary round trip in its own checksum-verified fixture copy.
 #[test]
-#[ignore = "needs a built pokeplatinum fixture"]
 fn test_roundtrip_platinum_decomp() {
-    let project = compile_decomp_fixture("pokeplatinum", "roundtrip_platinum_decomp");
-    let binary_root = project.join("build/res/field/scripts/scr_seq.narc.p");
+    let project = compile_decomp_fixture(
+        "pokeplatinum",
+        "roundtrip_platinum_decomp",
+        PLATINUM_BINARY_ROOT,
+        None,
+    );
+    let binary_root = project.join(PLATINUM_BINARY_ROOT);
     let expected = parse_manifest_by_stem(known_hashes::POKEPLATINUM_FIELD_SCRIPT_HASHES);
     println!("Checking compiled Platinum baseline against the trusted hashes");
     verify_compiled_binaries(&binary_root, &expected, None);
+    remove_platinum_sources(&project);
 
     let stdout = run_rotom(&["decompile"], &project)
         .expect("Platinum round-trip decompilation failed after baseline verification");
@@ -463,8 +515,13 @@ fn test_roundtrip_platinum_decomp() {
 /// Verify a `HeartGold` binary round trip in its own checksum-verified fixture copy.
 #[test]
 fn test_roundtrip_heartgold_decomp() {
-    let project = compile_decomp_fixture("pokeheartgold", "roundtrip_heartgold_decomp");
-    let binary_root = project.join("files/fielddata/script/scr_seq");
+    let project = compile_decomp_fixture(
+        "pokeheartgold",
+        "roundtrip_heartgold_decomp",
+        HEARTGOLD_BINARY_ROOT,
+        Some("bin"),
+    );
+    let binary_root = project.join(HEARTGOLD_BINARY_ROOT);
     let expected = parse_manifest_by_stem(known_hashes::POKEHEARTGOLD_FIELD_SCRIPT_HASHES);
     println!("Checking compiled HeartGold baseline against the trusted hashes");
     verify_compiled_binaries(&binary_root, &expected, Some("bin"));
@@ -620,6 +677,7 @@ fn test_lifecycle_platinum_decomp_verbose() {
 
     let project = persistent_test_dir("lifecycle_platinum_decomp_verbose");
     copy_fixture(&fixture_root().join("decomp/pokeplatinum"), &project);
+    remove_checked_binaries(&project.join(PLATINUM_BINARY_ROOT), None);
 
     run_rotom(&["init", "--non-interactive"], &project).expect("rotom init failed");
     run_rotom(&["convert", "--non-interactive"], &project).expect("rotom convert failed");
@@ -632,7 +690,7 @@ fn test_lifecycle_platinum_decomp_verbose() {
 
     let expected = parse_manifest_by_stem(known_hashes::POKEPLATINUM_FIELD_SCRIPT_HASHES);
     let hash_failures = print_hash_report(
-        &project.join("build/res/field/scripts/scr_seq.narc.p"),
+        &project.join(PLATINUM_BINARY_ROOT),
         &expected,
         None,
         "Platinum Decomp",
@@ -665,7 +723,7 @@ fn test_lifecycle_heartgold_decomp_verbose() {
 
     let expected = parse_manifest_by_stem(known_hashes::POKEHEARTGOLD_FIELD_SCRIPT_HASHES);
     let hash_failures = print_hash_report(
-        &project.join("files/fielddata/script/scr_seq"),
+        &project.join(HEARTGOLD_BINARY_ROOT),
         &expected,
         Some("bin"),
         "HeartGold Decomp",

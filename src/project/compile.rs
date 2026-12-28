@@ -1,6 +1,6 @@
 use crate::{
     BatchCompileResult, BatchDecompileResult, CompileError, CompileFailure, CompiledFile,
-    ConstantDb, DecompileFailure, GameFamily, decompile_file_from_ir, decompile_to_ir,
+    ConstantDb, DecompileFailure, decompile_file_from_ir, decompile_to_ir,
 };
 use rayon::prelude::{
     IndexedParallelIterator, IntoParallelIterator, IntoParallelRefIterator, ParallelIterator,
@@ -70,15 +70,11 @@ pub fn project_output_path(
     source_root: &Path,
     binary_root: &Path,
     project_type: ProjectTypeConfig,
-    game_family: Option<GameFamily>,
 ) -> PathBuf {
     let relative = source_path.strip_prefix(source_root).unwrap_or(source_path);
     let extensionless = matches!(
         project_type,
         ProjectTypeConfig::Dspre | ProjectTypeConfig::HgEngine
-    ) || matches!(
-        (project_type, game_family),
-        (ProjectTypeConfig::Decomp, Some(GameFamily::Platinum))
     );
     if extensionless {
         let stem = relative.file_stem().unwrap_or_default();
@@ -107,10 +103,10 @@ pub fn compile_project(
     let project = std::sync::Arc::clone(&session.project);
     let root = project.root();
     let config = project.config();
-    let work = collect_project_compile_work(root, config)?;
     let workspace = project
         .workspace()
         .expect("strict project loading provides a workspace");
+    let work = collect_project_compile_work(root, config, workspace)?;
     // Borrow fields immutably so the parallel closure can use them.
     let constants = project.project_constants();
     let state = &session.state;
@@ -417,7 +413,7 @@ pub fn decompile_project_files(
     let root = project.root();
     let config = project.config();
 
-    let mut work = collect_project_decompile_work(root, config)?;
+    let mut work = collect_project_decompile_work(root, config, project.workspace())?;
     if !files.is_empty() {
         let wanted = files
             .iter()
@@ -513,9 +509,14 @@ pub fn decompile_project_files(
     let results: Vec<_> = work
         .par_iter()
         .zip(disassembled.into_par_iter())
-        .map(|((input, output_dir), output)| {
-            let result = output
-                .and_then(|ir| decompile_file_from_ir(input, &ir, None, Some(output_dir), context));
+        .map(|((input, source), output)| {
+            let result = output.and_then(|ir| {
+                let source = match ir {
+                    ScriptOutput::Normal { .. } => source.clone(),
+                    ScriptOutput::Levelscript(_) => source.with_extension("json"),
+                };
+                decompile_file_from_ir(input, &ir, Some(&source), None, context)
+            });
             progress.inc(1);
             result
         })
@@ -681,6 +682,7 @@ pub(crate) fn seed_convert_quirks(
 fn collect_project_compile_work(
     root: &Path,
     config: &RotomConfig,
+    workspace: &uxie::Workspace,
 ) -> Result<Vec<(PathBuf, PathBuf)>> {
     let root_pairs = project_root_pairs(root, config)?;
     let mut work = Vec::new();
@@ -693,13 +695,20 @@ fn collect_project_compile_work(
         })?;
 
         for input in files {
-            let output = project_output_path(
-                &input,
-                &source_root,
-                &binary_root,
-                config.workspace.project_type,
-                config.game_family(),
-            );
+            let output = if workspace.is_platinum_decomp() {
+                // Map folders also hold JSON files that are not scripts.
+                let Some(name) = workspace.script_name(&input) else {
+                    continue;
+                };
+                binary_root.join(name)
+            } else {
+                project_output_path(
+                    &input,
+                    &source_root,
+                    &binary_root,
+                    config.workspace.project_type,
+                )
+            };
             work.push((input, output));
         }
     }
@@ -719,9 +728,11 @@ fn collect_project_compile_work(
     Ok(work)
 }
 
+/// Discover every project binary and map it to its `.rotom` source path.
 fn collect_project_decompile_work(
     root: &Path,
     config: &RotomConfig,
+    workspace: Option<&uxie::Workspace>,
 ) -> Result<Vec<(PathBuf, PathBuf)>> {
     let root_pairs = project_root_pairs(root, config)?;
     let mut work = Vec::new();
@@ -739,12 +750,21 @@ fn collect_project_decompile_work(
             if fs::metadata(&input).is_ok_and(|meta| meta.len() == 0) {
                 continue;
             }
-            let relative = input.strip_prefix(&binary_root).unwrap_or(&input);
-            let output_dir = match relative.parent() {
-                Some(parent) => source_root.join(parent),
-                None => source_root.clone(),
+            let stem = input.file_stem().unwrap_or_default().to_string_lossy();
+            let source = if let Some(workspace) = workspace
+                && workspace.is_platinum_decomp()
+            {
+                let Some(source) = workspace.scripts.order_source_path(&stem) else {
+                    continue;
+                };
+                source
+            } else {
+                let relative = input.strip_prefix(&binary_root).unwrap_or(&input);
+                source_root
+                    .join(relative)
+                    .with_file_name(format!("{stem}.rotom"))
             };
-            work.push((input, output_dir));
+            work.push((input, source));
         }
     }
 
@@ -752,7 +772,10 @@ fn collect_project_decompile_work(
         return Err(ProjectError::NoProjectBinaryFiles);
     }
 
-    work.sort_by(|left, right| left.0.cmp(&right.0));
+    work.sort();
+    // Platinum keeps map scripts in `res/field/maps` and shared ones in `res/field/scripts`,
+    // but builds both into one folder, so the loop above finds each binary once per source root.
+    work.dedup();
     Ok(work)
 }
 
@@ -775,7 +798,6 @@ pub(crate) fn dspre_binary_path_for_script(
                 &source_root,
                 &binary_root,
                 ProjectTypeConfig::Dspre,
-                config.game_family(),
             ));
         }
     }
@@ -969,7 +991,6 @@ mod tests {
                 source_root,
                 binary_root,
                 ProjectTypeConfig::Dspre,
-                None,
             ),
             Path::new("/tmp/build/scripts/0001")
         );
@@ -979,17 +1000,6 @@ mod tests {
                 source_root,
                 binary_root,
                 ProjectTypeConfig::Decomp,
-                Some(GameFamily::Platinum),
-            ),
-            Path::new("/tmp/build/scripts/sub/0001")
-        );
-        assert_eq!(
-            project_output_path(
-                Path::new("/tmp/scripts/sub/0001.rotom"),
-                source_root,
-                binary_root,
-                ProjectTypeConfig::Decomp,
-                Some(GameFamily::HGSS),
             ),
             Path::new("/tmp/build/scripts/sub/0001.bin")
         );

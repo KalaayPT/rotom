@@ -70,9 +70,11 @@ pub fn compute_hover(
     let constants = file_constants
         .as_ref()
         .or_else(|| project.map(rotom::ProjectContext::project_constants));
-    let script_file_name = source_path
-        .and_then(Path::file_stem)
-        .and_then(|stem| stem.to_str());
+    let script_file_name = project
+        .and_then(rotom::ProjectContext::workspace)
+        .zip(source_path)
+        .and_then(|(workspace, path)| workspace.script_name(path));
+    let script_file_name = script_file_name.as_deref();
 
     // `Menu` is also a legacy database command name. Call-style `Menu(...)`
     // is always the builder syntax and must win that name collision.

@@ -649,10 +649,10 @@ impl LanguageServer for RotomServer {
 
         let project_state = self.project_state_for_uri(uri);
         let project = project_state.as_ref().map(|state| state.project.as_ref());
-        let script_file = uri
-            .to_file_path()
-            .ok()
-            .and_then(|p| p.file_stem()?.to_str().map(str::to_string));
+        let script_file = project
+            .and_then(rotom::ProjectContext::workspace)
+            .zip(uri.to_file_path().ok())
+            .and_then(|(workspace, path)| workspace.script_name(&path));
 
         Ok(compute_goto_definition(
             &doc.text,

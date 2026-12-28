@@ -47,9 +47,9 @@ pub struct Lowerer<'a> {
     break_targets: Vec<String>,
     project: Option<&'a ProjectContext>,
     global_script_dependencies: RefCell<HashMap<PathBuf, u64>>,
-    /// File stem of the script being compiled, used to resolve the text archive
-    /// for string literal arguments (e.g. `"0003"` for DSPRE, `"acuity_cavern"` for decomp).
-    source_stem: String,
+    /// [`uxie::Workspace::script_name`] of the script being compiled, used to resolve the
+    /// text archive for string literal arguments.
+    script_name: String,
 }
 
 impl<'a> Lowerer<'a> {
@@ -66,7 +66,7 @@ impl<'a> Lowerer<'a> {
             break_targets: Vec::new(),
             project: None,
             global_script_dependencies: RefCell::new(HashMap::new()),
-            source_stem: String::new(),
+            script_name: String::new(),
         }
     }
 
@@ -87,7 +87,7 @@ impl<'a> Lowerer<'a> {
             break_targets: Vec::new(),
             project: None,
             global_script_dependencies: RefCell::new(HashMap::new()),
-            source_stem: String::new(),
+            script_name: String::new(),
         }
     }
 
@@ -95,14 +95,14 @@ impl<'a> Lowerer<'a> {
     ///
     /// `project` provides workspace messages and cross-file global script references.
     /// `file_constants` is the project's constants with this file's directives applied.
-    /// `source_stem` is the file stem of the script being compiled (e.g.
-    /// `"0003"` for DSPRE, `"acuity_cavern"` for decomp) and selects the text
-    /// archive for string literal arguments.
+    /// `script_name` is the [`uxie::Workspace::script_name`] of the script being compiled
+    /// (e.g. `"0003"` for DSPRE, `"scripts_acuity_cavern"` for pokeplatinum) and selects
+    /// the text archive for string literal arguments.
     pub fn for_file(
         symbols: &'a SymbolTable,
         project: &'a ProjectContext,
         file_constants: &'a crate::database::ConstantDb,
-        source_stem: String,
+        script_name: String,
     ) -> Self {
         Self {
             label_counter: 0,
@@ -115,7 +115,7 @@ impl<'a> Lowerer<'a> {
             break_targets: Vec::new(),
             project: Some(project),
             global_script_dependencies: RefCell::new(HashMap::new()),
-            source_stem,
+            script_name,
         }
     }
 
@@ -1692,12 +1692,12 @@ impl<'a> Lowerer<'a> {
                         id
                     } else {
                         workspace
-                        .text_archive_for_script_file(&self.source_stem)
+                        .text_archive_for_script_file(&self.script_name)
                         .ok_or_else(|| {
                             lowering_error_at(expr.span.clone(), format!(
                                 "cannot resolve text archive for '{}': string literals require \
                                      a project workspace with script-to-archive mapping",
-                                self.source_stem
+                                self.script_name
                             ))
                         })?
                     };
@@ -1782,14 +1782,14 @@ impl<'a> Lowerer<'a> {
                     id
                 } else {
                     workspace
-                        .text_archive_for_script_file(&self.source_stem)
+                        .text_archive_for_script_file(&self.script_name)
                         .ok_or_else(|| {
                             lowering_error_at(
                                 expr.span.clone(),
                                 format!(
                                     "cannot resolve text archive for '{}': format() requires \
                                      a project workspace with script-to-archive mapping",
-                                    self.source_stem
+                                    self.script_name
                                 ),
                             )
                         })?

@@ -1343,7 +1343,6 @@ metang_generators = {
     }
 
     #[test]
-    #[ignore = "needs a built pokeplatinum fixture: item and move names are generated into build/"]
     fn integration_canonicalize_platinum_item_and_move_banks_match_generated_constants() {
         let Some(root) = crate::test_env::fixture_path(
             "decomp/pokeplatinum",
@@ -1358,8 +1357,16 @@ metang_generators = {
         // multiple generated constants into one display string and do not appear
         // in script sources, so they are excluded here.
         for (json_rel, generated_rel, prefix) in [
-            ("res/text/item_names.json", "generated/items.txt", "ITEM_"),
-            ("res/text/move_names.json", "generated/moves.txt", "MOVE_"),
+            (
+                "build/res/items/item_names.json",
+                "generated/items.txt",
+                "ITEM_",
+            ),
+            (
+                "build/res/moves/move_names.json",
+                "generated/moves.txt",
+                "MOVE_",
+            ),
         ] {
             let json_path = root.join(json_rel);
             assert!(
@@ -1405,7 +1412,6 @@ metang_generators = {
     }
 
     #[test]
-    #[ignore = "needs a built pokeplatinum fixture: species names are generated into build/"]
     fn integration_canonicalize_platinum_species_bank_matches_generated_constants() {
         let Some(root) = crate::test_env::fixture_path(
             "decomp/pokeplatinum",
@@ -1414,7 +1420,7 @@ metang_generators = {
             return;
         };
 
-        let json_path = root.join("build/res/text/species_name.json");
+        let json_path = root.join("build/res/pokemon/species_name.json");
         assert!(
             json_path.is_file(),
             "missing species archive fixture for canonicalization test: {}",
@@ -1448,7 +1454,7 @@ metang_generators = {
             assert_eq!(
                 table.resolve_constant(symbol),
                 Some(index as i64),
-                "build/res/text/species_name.json row {} did not canonicalize to {}",
+                "build/res/pokemon/species_name.json row {} did not canonicalize to {}",
                 index,
                 symbol
             );

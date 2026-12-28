@@ -216,7 +216,7 @@ fn emit_script_file(
     context: CompileContext<'_>,
     file_constants: &ConstantDb,
     binary_quirks: BinaryQuirk,
-    source_stem: &str,
+    script_name: &str,
 ) -> Result<(CompiledBytes, HashMap<PathBuf, u64>), CompileError> {
     let (db, _, project) = context.resources();
     let mut analyzer = Analyzer::with_database(file_constants, db);
@@ -226,7 +226,7 @@ fn emit_script_file(
             &analyzer.symbols,
             project,
             file_constants,
-            source_stem.to_string(),
+            script_name.to_string(),
         )
     } else {
         Lowerer::with_constants(&analyzer.symbols, db, file_constants)
@@ -503,16 +503,15 @@ pub(crate) fn compile_file_internal(
         };
         let file = Arc::clone(&prepared.ast);
 
-        let source_stem = input
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("")
-            .to_string();
+        let script_name = workspace
+            .and_then(|workspace| workspace.script_name(input))
+            .or_else(|| Some(input.file_stem()?.to_str()?.to_string()))
+            .unwrap_or_default();
 
         // Warm step: pre-load text archive so message_ids is populated before
         // ConstantDb::get is called during analysis/lowering.
         if let Some(archive_id) =
-            workspace.and_then(|workspace| workspace.text_archive_for_script_file(&source_stem))
+            workspace.and_then(|workspace| workspace.text_archive_for_script_file(&script_name))
         {
             let workspace = workspace.expect("archive ID requires a workspace");
             workspace.ensure_archive_loaded(archive_id).map_err(|e| {
@@ -534,7 +533,7 @@ pub(crate) fn compile_file_internal(
                 .map_err(|e| CompileFailure::with_path(input, e))?;
 
             let (output, global_script_dependencies) =
-                emit_script_file(&file, context, &cloned, binary_quirks, &source_stem)
+                emit_script_file(&file, context, &cloned, binary_quirks, &script_name)
                     .map_err(|e| CompileFailure::with_source(input, &rotom_source, e))?;
             (
                 output.bytes,
@@ -555,7 +554,7 @@ pub(crate) fn compile_file_internal(
             let constants = file_constants.as_ref().unwrap_or(constants);
 
             let (output, global_script_dependencies) =
-                emit_script_file(&file, context, constants, binary_quirks, &source_stem).map_err(
+                emit_script_file(&file, context, constants, binary_quirks, &script_name).map_err(
                     |e| {
                         if extension.as_str() == "s" {
                             let n = count_jump_table_lines(&source);
