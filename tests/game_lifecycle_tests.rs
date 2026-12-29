@@ -599,7 +599,8 @@ fn test_platinum_decomp_builds_after_conversion() {
     );
 }
 
-/// Pokeheartgold: init → convert (.s → .rotom/.json) → compile → verify hashes.
+/// Pokeheartgold: init → convert (.s → .rotom/.json) → compile → verify hashes
+/// → write texts in scripts.
 ///
 /// Binary output: `.bin` files alongside source in `files/fielddata/script/scr_seq/`.
 /// Known hashes: vendored SHA-256 manifest of pokeheartgold compiled binaries.
@@ -614,6 +615,36 @@ fn test_lifecycle_heartgold_decomp() {
 
     let expected = parse_manifest_by_stem(known_hashes::POKEHEARTGOLD_FIELD_SCRIPT_HASHES);
     verify_compiled_binaries(&project.join(HEARTGOLD_BINARY_ROOT), &expected, Some("bin"));
+
+    // A text written in a script goes into the archive the game reads for that
+    // script: the map header names it for a map's script, the shared script
+    // table for all others.
+    for (script, archive) in [
+        ("scr_seq_0842_T20", "msg_0542_T20"),
+        ("scr_seq_0003", "msg_0040"),
+    ] {
+        let script_path = project.join(format!("{HEARTGOLD_BINARY_ROOT}/{script}.rotom"));
+        let source = std::fs::read_to_string(&script_path).unwrap();
+        let old = format!("NPCMsg {archive}_");
+        assert!(
+            source.contains(&old),
+            "{script} shows no text from {archive}"
+        );
+        let text = format!("Written in {script}");
+        let source = source.replacen(&old, &format!("NPCMsg \"{text}\"\n    {old}"), 1);
+        std::fs::write(&script_path, source).unwrap();
+        run_rotom(&["compile"], &project).expect("compiling a script with a text failed");
+
+        let archive_path = project.join(format!("files/msgdata/msg/{archive}.json"));
+        let json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(archive_path).unwrap()).unwrap();
+        let messages = json["messages"].as_array().unwrap();
+        let index = messages
+            .iter()
+            .position(|message| message["en_US"] == text.as_str())
+            .unwrap_or_else(|| panic!("{archive} is missing the text from {script}"));
+        assert_eq!(messages[index]["id"], format!("{archive}_{index:05}"));
+    }
 }
 
 /// Verify a Platinum binary round trip in its own checksum-verified fixture copy.

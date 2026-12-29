@@ -255,18 +255,26 @@ impl DecompProvider {
         })?;
         let parsed = crate::map_header::parse_map_headers_from_c(&content);
 
-        // Platinum's build generates the `area_data_*`, `map_group_*`,
-        // `encounters_*` and `events_*` names its header fields use. They are
-        // loaded only here because scripts don't use them, and the same build
-        // step that compiles scripts also writes most of these files.
+        // The build generates the `area_data_*`, `map_group_*`, `encounters_*`,
+        // `events_*` and `map_matrix_*` names that header fields use. They are
+        // loaded only here because scripts don't use them, and Platinum writes
+        // most of these files in the build step that also compiles scripts.
         let mut symbols = self.symbols.clone();
-        for index in [
-            "area_data/area_data.naix",
-            "maps/map_matrix.naix",
-            "maps/pl_enc_data.naix",
-            "maps/zone_event.naix",
-        ] {
-            let index = self.root.join("build/res/field").join(index);
+        let indexes: &[&str] = match self.family {
+            GameFamily::HGSS => &[
+                "files/fielddata/eventdata/zone_event.naix",
+                "files/fielddata/mapmatrix/map_matrix.naix",
+            ],
+            GameFamily::DP | GameFamily::Platinum => &[
+                "res/field/area_data/area_data.naix",
+                "res/field/maps/map_matrix.naix",
+                "res/field/maps/pl_enc_data.naix",
+                "res/field/maps/zone_event.naix",
+            ],
+        };
+        let build = crate::Workspace::decomp_build_dir(&self.root);
+        for index in indexes {
+            let index = build.join(index);
             if index.exists() {
                 symbols.load_header(index)?;
             }
@@ -844,7 +852,7 @@ mod tests {
             .mapsec = 13,
             .areaIcon = 14,
             .momCallIntroParam = 15,
-            .isKanto = TRUE,
+            .regionNo = 1,
             .weather = 16,
             .mapType = 17,
             .cameraType = 18,
@@ -1215,7 +1223,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "fails: uxie can't resolve pokeheartgold's ENCDATA_NA map header value"]
     fn integration_hgss_provider_alignment_real_fixtures() {
         assert_provider_alignment_real_fixtures(
             "dspre/hg_DSPRE_contents",

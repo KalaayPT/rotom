@@ -24,8 +24,18 @@ pub const POKEPLATINUM_PIN: DecompPin = DecompPin {
 pub const POKEHEARTGOLD_PIN: DecompPin = DecompPin {
     name: "pokeheartgold",
     repo_url: "https://github.com/pret/pokeheartgold.git",
-    commit: "793ebe976cd99bbb3899ae6a8c8cac4ad0b7b50f",
-    build: &[],
+    commit: "8b64f1e27998b3fd16611f1b8a2c31e0fc5796fa",
+    build: &[
+        &["make", "build/heartgold.us/build.ninja"],
+        &[
+            "ninja",
+            "-C",
+            "build/heartgold.us",
+            "files/msgdata/msg.naix",
+            "files/fielddata/eventdata/zone_event.naix",
+            "files/fielddata/mapmatrix/map_matrix.naix",
+        ],
+    ],
 };
 
 pub const POKEDIAMOND_PIN: DecompPin = DecompPin {

@@ -29,12 +29,15 @@ pub fn is_message_archive_path(path: &Path) -> bool {
     // Match on path components, not a substring of the rendered path: `res/text`
     // would never match backslash-separated paths on Windows (the primary
     // platform). DSPRE archives live in `.../textArchives/<id>.json`; Platinum
-    // decomp in `.../res/text/<name>.json`.
+    // decomp in `.../res/text/<name>.json`; HGSS decomp in
+    // `.../msgdata/msg/<name>.json`.
     let mut rev = path.components().rev();
     rev.next(); // file name
     let parent = rev.next().and_then(|c| c.as_os_str().to_str());
     let grandparent = rev.next().and_then(|c| c.as_os_str().to_str());
-    parent == Some("textArchives") || (parent == Some("text") && grandparent == Some("res"))
+    parent == Some("textArchives")
+        || (parent == Some("text") && grandparent == Some("res"))
+        || (parent == Some("msg") && grandparent == Some("msgdata"))
 }
 
 /// True when the URI is a `.rotom` script (diagnostics, completion, etc.).

@@ -89,7 +89,6 @@ impl Workspace {
             path.join("res/field/scripts.order"),
             path.join("src/data/map_headers.h"),
             path.join("src/script_manager.c"),
-            path.join("src/fieldmap.c"),
             path.join("files/fielddata/script/scr_seq"),
             path.join("files/msgdata/msg"),
         ];
@@ -317,7 +316,7 @@ impl Workspace {
                     .join("include/constants/field/script_ranges.h"),
             ),
             (ProjectType::Decomp, GameFamily::HGSS) => {
-                Some(self.project_path.join("src/fieldmap.c"))
+                Some(self.project_path.join("src/script_manager.c"))
             }
             (ProjectType::Dspre, GameFamily::HGSS) => {
                 let nested = self.project_path.join("arm9/arm9.bin");
@@ -431,7 +430,7 @@ impl Workspace {
 
     /// Locate the on-disk file for `archive_id` without consulting the cache.
     fn find_text_archive_path(&self, archive_id: u16) -> Option<PathBuf> {
-        // Named archives (Platinum/HGSS decomp): TEXT_BANK_FOO → foo.json / foo.gmm
+        // Platinum decomp: TEXT_BANK_FOO → foo.json
         if let Some(name) = self.text_banks.get_name(archive_id as usize)
             && let Some(stem) = name.strip_prefix("TEXT_BANK_")
         {
@@ -443,25 +442,19 @@ impl Workspace {
             if json.exists() {
                 return Some(json);
             }
-            for dir in ["files/msgdata/msg", "msgdata/msg"] {
-                let gmm = self.project_path.join(dir).join(format!("{lower}.gmm"));
-                if gmm.exists() {
-                    return Some(gmm);
-                }
-            }
         }
 
-        // HGSS direct: msg_{id:04}.gmm, with optional locale suffix
+        // HGSS decomp: msg_{id:04}.json, with an optional map suffix
         let stem = format!("msg_{archive_id:04}");
-        let gmm_dir = self.project_path.join("files/msgdata/msg");
-        let exact = gmm_dir.join(format!("{stem}.gmm"));
+        let msg_dir = self.project_path.join("files/msgdata/msg");
+        let exact = msg_dir.join(format!("{stem}.json"));
         if exact.exists() {
             return Some(exact);
         }
-        if let Ok(entries) = std::fs::read_dir(&gmm_dir) {
+        if let Ok(entries) = std::fs::read_dir(&msg_dir) {
             for entry in entries.flatten() {
                 let name = entry.file_name().to_string_lossy().to_string();
-                if name.starts_with(&format!("{stem}_")) && name.ends_with(".gmm") {
+                if name.starts_with(&format!("{stem}_")) && name.ends_with(".json") {
                     return Some(entry.path());
                 }
             }
@@ -574,8 +567,7 @@ impl Workspace {
     ///
     /// For each archive touched during compilation, reads the current JSON,
     /// appends any messages added since the archive was first loaded, and
-    /// writes the file. Archives stored as GMM/binary are skipped (unsupported
-    /// for write-back). This should be called once after all files in a
+    /// writes the file. This should be called once after all files in a
     /// compilation batch have been lowered.
     pub fn flush_pending_messages(&self) -> std::io::Result<()> {
         for kv in &self.message_cache {
@@ -585,10 +577,6 @@ impl Workspace {
             let Some(path) = self.cached_text_archive_path(archive_id) else {
                 continue;
             };
-
-            if path.extension().and_then(|e| e.to_str()) != Some("json") {
-                continue;
-            }
 
             let content = std::fs::read_to_string(&path)?;
             let mut json: serde_json::Value = serde_json::from_str(&content)
@@ -634,6 +622,12 @@ impl Workspace {
                 continue;
             }
 
+            // pokeheartgold's archives are already called `msg_*`.
+            let id_prefix = if stem.starts_with("msg_") {
+                stem
+            } else {
+                format!("msg_{stem}")
+            };
             for (i, text) in new_messages.iter().enumerate() {
                 let idx = existing_count + i;
                 let content = split_message_into_lines(text);
@@ -643,7 +637,7 @@ impl Workspace {
                     serde_json::json!(content)
                 };
                 messages_arr.push(serde_json::json!({
-                    "id": format!("msg_{stem}_{idx:05}"),
+                    "id": format!("{id_prefix}_{idx:05}"),
                     lang_key: content_value,
                 }));
             }
@@ -747,69 +741,61 @@ fn message_entry_is_garbage(entry: &serde_json::Value, primary_locale: &str) -> 
     }
 }
 
-/// Read a text archive's message strings, dispatching by extension.
+/// Read a text archive's message strings and each entry's `id` field.
 ///
-/// Returns the texts plus, for JSON archives, each entry's `id` field. Both are
-/// index-aligned with the `messages` array and produced by one parse, so
-/// callers never re-read the file to recover ids. GMM/binary archives carry no
-/// ids and yield an empty id list.
+/// Both are index-aligned with the `messages` array and produced by one parse,
+/// so callers never re-read the file to recover ids.
 fn read_all_messages(
     path: &Path,
     language: GameLanguage,
 ) -> std::io::Result<(Vec<String>, Vec<Option<String>>)> {
     let content = std::fs::read_to_string(path)?;
-    if path.extension().and_then(|e| e.to_str()) == Some("json") {
-        let json: serde_json::Value = serde_json::from_str(&content)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-        let arr = json
-            .get("messages")
-            .and_then(|m| m.as_array())
-            .ok_or_else(|| {
-                std::io::Error::new(std::io::ErrorKind::InvalidData, "missing messages array")
-            })?;
-        let lang_key = language.locale_key();
-        let mut texts = Vec::with_capacity(arr.len());
-        let mut ids = Vec::with_capacity(arr.len());
-        for entry in arr {
-            // Every array element yields exactly one String, so the result
-            // stays index-aligned with the JSON `messages` array. Entries
-            // with no usable text (id-only placeholder slots, malformed
-            // objects) become empty strings rather than being dropped:
-            // `message_cache` and `flush_pending_messages` rely on this
-            // 1:1 correspondence (a shorter Vec panics the flush slice and
-            // misaligns its garbage-slot loop).
-            let Some(obj) = entry.as_object() else {
-                texts.push(String::new());
-                ids.push(None);
-                continue;
-            };
-            ids.push(
-                obj.get("id")
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::to_owned),
-            );
-            // Try the workspace language first, then English, then Japanese,
-            // then whatever key is present — so every entry is counted regardless
-            // of which locale the archive was exported with.
-            let value = pick_message_value(obj, lang_key);
+    let json: serde_json::Value = serde_json::from_str(&content)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    let arr = json
+        .get("messages")
+        .and_then(|m| m.as_array())
+        .ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, "missing messages array")
+        })?;
+    let lang_key = language.locale_key();
+    let mut texts = Vec::with_capacity(arr.len());
+    let mut ids = Vec::with_capacity(arr.len());
+    for entry in arr {
+        // Every array element yields exactly one String, so the result
+        // stays index-aligned with the JSON `messages` array. Entries
+        // with no usable text (id-only placeholder slots, malformed
+        // objects) become empty strings rather than being dropped:
+        // `message_cache` and `flush_pending_messages` rely on this
+        // 1:1 correspondence (a shorter Vec panics the flush slice and
+        // misaligns its garbage-slot loop).
+        let Some(obj) = entry.as_object() else {
+            texts.push(String::new());
+            ids.push(None);
+            continue;
+        };
+        ids.push(
+            obj.get("id")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned),
+        );
+        // Try the workspace language first, then English, then Japanese,
+        // then whatever key is present — so every entry is counted regardless
+        // of which locale the archive was exported with.
+        let value = pick_message_value(obj, lang_key);
 
-            // Messages are stored as either a plain string or an array of
-            // line segments (chatot multi-line format). Arrays are joined
-            // without a separator — chatot does the same when encoding.
-            texts.push(match value {
-                Some(serde_json::Value::String(s)) => s.clone(),
-                Some(serde_json::Value::Array(parts)) => {
-                    parts.iter().filter_map(|e| e.as_str()).collect::<String>()
-                }
-                _ => String::new(),
-            });
-        }
-        Ok((texts, ids))
-    } else {
-        let texts = crate::c_parser::SymbolTable::extract_gmm_messages(&content)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?;
-        Ok((texts, Vec::new()))
+        // Messages are stored as either a plain string or an array of
+        // line segments (chatot multi-line format). Arrays are joined
+        // without a separator — chatot does the same when encoding.
+        texts.push(match value {
+            Some(serde_json::Value::String(s)) => s.clone(),
+            Some(serde_json::Value::Array(parts)) => {
+                parts.iter().filter_map(|e| e.as_str()).collect::<String>()
+            }
+            _ => String::new(),
+        });
     }
+    Ok((texts, ids))
 }
 
 /// Return the arm9 map-header table offset and header count for a DSPRE project.
@@ -1075,11 +1061,14 @@ impl Workspace {
 
         let (game, family) = Self::detect_decomp_game(&root);
 
-        // Platinum scripts include headers that only the build generates. The
-        // header table is written along with the last of them, just before the
-        // build compiles scripts, so rotom can run as part of a first build.
-        if family == GameFamily::Platinum && !root.join("build/res/field/maps/headers.h").is_file()
-        {
+        // Scripts include headers that only the build generates. Each of these
+        // files is written along with the last of them, just before the build
+        // compiles scripts, so rotom can run as part of a first build.
+        let last_built = match family {
+            GameFamily::HGSS => "files/msgdata/msg.naix",
+            GameFamily::DP | GameFamily::Platinum => "res/field/maps/headers.h",
+        };
+        if !Self::decomp_build_dir(&root).join(last_built).is_file() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::NotFound,
                 "the project has not been built; run `make` first",
@@ -1097,14 +1086,14 @@ impl Workspace {
         if scripts_order.exists() {
             scripts.load_order_file(scripts_order)?;
         } else if family == GameFamily::HGSS {
-            let hgss_script_dirs = [
-                root.join("files/fielddata/script/scr_seq"),
-                root.join("files/fielddata/script"),
-            ];
-            for script_dir in hgss_script_dirs {
-                if script_dir.exists() {
-                    scripts.load_hgss_script_dir(script_dir)?;
-                }
+            let script_dir = root.join("files/fielddata/script/scr_seq");
+            if script_dir.exists() {
+                scripts.load_hgss_script_dir(script_dir)?;
+            }
+            // The build only writes these to `scr_seq.naix` after compiling
+            // the scripts.
+            for (id, script_name) in &scripts.sparse_names {
+                symbols.insert_define(format!("{script_name}_bin"), *id as i64);
             }
         }
         for (id, script_name) in scripts.get_all_names().iter().enumerate() {
@@ -1122,9 +1111,9 @@ impl Workspace {
 
         let global_script_table = match family {
             GameFamily::HGSS => {
-                let fieldmap_path = root.join("src/fieldmap.c");
-                if fieldmap_path.exists() {
-                    GlobalScriptTable::from_hgss_decomp_file(&fieldmap_path, &symbols)?
+                let script_manager_path = root.join("src/script_manager.c");
+                if script_manager_path.exists() {
+                    GlobalScriptTable::from_hgss_decomp_file(&script_manager_path, &symbols)?
                 } else {
                     GlobalScriptTable::new()
                 }
@@ -1206,7 +1195,6 @@ impl Workspace {
         // presence alone decides.
         let hgss_markers = [
             root.join("src/data/map_headers.h"),
-            root.join("src/fieldmap.c"),
             root.join("files/fielddata/script/scr_seq"),
             root.join("files/msgdata/msg"),
         ];
@@ -1218,13 +1206,26 @@ impl Workspace {
         }
     }
 
+    /// The directory a decomp project is built in.
+    ///
+    /// pokeheartgold has one for each game version. Their texts are the same,
+    /// so this always uses HeartGold's, which a plain `make` builds.
+    pub(crate) fn decomp_build_dir(root: &Path) -> PathBuf {
+        match Self::detect_decomp_game(root).1 {
+            GameFamily::HGSS => root.join("build/heartgold.us"),
+            GameFamily::DP | GameFamily::Platinum => root.join("build"),
+        }
+    }
+
     /// Directories a decomp project resolves `#include` paths from, as its build does.
     pub fn decomp_include_dirs(root: &Path) -> Vec<PathBuf> {
+        let build = Self::decomp_build_dir(root);
         vec![
             root.to_path_buf(),
             root.join("include"),
             root.join("generated"),
-            root.join("build"),
+            build.join("files"),
+            build,
             root.join("asm"),
             root.join("files"),
         ]
@@ -1279,16 +1280,9 @@ impl Workspace {
             }
         }
 
-        let hgss_symbol_dirs = [
-            root.join("files/msgdata/msg"),
-            root.join("files/fielddata/script/scr_seq"),
-        ];
-        for symbol_dir in hgss_symbol_dirs {
-            if !symbol_dir.exists() {
-                continue;
-            }
-
-            for entry in std::fs::read_dir(&symbol_dir)? {
+        let hgss_event_header_dir = root.join("files/fielddata/script/scr_seq");
+        if hgss_event_header_dir.exists() {
+            for entry in std::fs::read_dir(&hgss_event_header_dir)? {
                 let path = entry?.path();
                 if !path.is_file() {
                     continue;
@@ -1296,9 +1290,8 @@ impl Workspace {
 
                 let is_header = path.extension().and_then(|s| s.to_str()) == Some("h");
                 let file_name = path.file_name().and_then(|s| s.to_str());
-                let is_hgss_symbol_header = file_name
-                    .is_some_and(|name| name.starts_with("msg_") || name.starts_with("event_"));
-                if is_header && is_hgss_symbol_header {
+                let is_event_header = file_name.is_some_and(|name| name.starts_with("event_"));
+                if is_header && is_event_header {
                     match symbols.load_header(&path) {
                         Ok(()) => {}
                         Err(err) if err.kind() == std::io::ErrorKind::InvalidData => {
@@ -1316,16 +1309,10 @@ impl Workspace {
             }
         }
 
-        // 7. Load script/message index constants needed by global script table parsing.
-        // These files define symbols like `NARC_scr_seq_*` and `NARC_msg_*`.
-        // Platinum's come from `scripts.order`, since its build only writes
-        // `scr_seq.naix` after compiling the scripts.
+        // 7. Load index constants needed by global script table parsing.
         let index_files = [
             root.join("include/script_manager.h"),
-            root.join("files/fielddata/script/scr_seq.naix"),
-            root.join("fielddata/script/scr_seq.naix"),
-            root.join("files/msgdata/msg.naix"),
-            root.join("msgdata/msg.naix"),
+            Self::decomp_build_dir(root).join("files/msgdata/msg.naix"),
         ];
         for index_file in index_files {
             if index_file.exists() {
@@ -1339,21 +1326,7 @@ impl Workspace {
             symbols.load_header(sound_index)?;
         }
 
-        // 9. HGSS NARC index constants. HGSS has no `.order` lists; each
-        // archive is a directory of numbered members that `nitroarc` packs in
-        // byte order. See `load_narc_member_constants` for why the index comes
-        // from the member name instead of its position.
-        let hgss_narc_dirs = [
-            ("zone_event", root.join("files/fielddata/eventdata/zone_event"), "json"),
-            ("map_matrix", root.join("files/fielddata/mapmatrix/map_matrix"), "bin"),
-            ("scr_seq", root.join("files/fielddata/script/scr_seq"), "s"),
-            ("msg", root.join("files/msgdata/msg"), "gmm"),
-        ];
-        for (archive, dir, source_ext) in hgss_narc_dirs {
-            Self::load_narc_member_constants(symbols, &dir, archive, source_ext)?;
-        }
-
-        // 10. Constants declared alongside the map header table itself:
+        // 9. Constants declared alongside the map header table itself:
         // `ENCOUNTERS_NONE` in `map_header.h`, the `MapLabelWindowID` enum
         // inside the table's own header, and the HGSS `ENCDATA_*` table.
         let map_header_defs = [
@@ -1367,7 +1340,7 @@ impl Workspace {
             }
         }
 
-        // 11. HGSS wild-encounter banks. `ENCDATA_<map>` is defined as
+        // 10. HGSS wild-encounter banks. `ENCDATA_<map>` is defined as
         // `ENCDATA(_NNNNNNNN)`, a token paste onto the encounter archive's
         // member symbol. That archive is built by splitting one JSON, so it has
         // no member files to enumerate and the pasted suffix is the only
@@ -1385,61 +1358,6 @@ impl Workspace {
         }
 
         Ok(())
-    }
-
-    /// Define the `NARC_<archive>_<member>_bin` constants that the decomp build
-    /// would generate into `<archive>.naix`.
-    ///
-    /// An HGSS archive is a directory of numbered source files that the build
-    /// compiles to `.bin` members; `nitroarc` then packs them in byte order and
-    /// emits one define per member holding its position.
-    ///
-    /// The index is taken from the number in the member name rather than from
-    /// its position in the directory, because some members are produced by the
-    /// build and are absent from a source checkout — `msg_0729.gmm` is
-    /// generated from `trainers.json` — and counting positions would shift
-    /// every later member. The two agree wherever the archive is complete.
-    fn load_narc_member_constants(
-        symbols: &mut SymbolTable,
-        dir: &Path,
-        archive: &str,
-        source_ext: &str,
-    ) -> std::io::Result<()> {
-        if !dir.is_dir() {
-            return Ok(());
-        }
-
-        for entry in std::fs::read_dir(dir)? {
-            let path = entry?.path();
-            if path.extension().and_then(|ext| ext.to_str()) != Some(source_ext) {
-                continue;
-            }
-            let Some(member) = path.file_stem().and_then(|stem| stem.to_str()) else {
-                continue;
-            };
-            if let Some(index) = Self::narc_member_index(member) {
-                symbols.insert_define(format!("NARC_{archive}_{member}_bin"), index);
-            }
-        }
-
-        Ok(())
-    }
-
-    /// The archive index encoded in a NARC member name: its first run of three
-    /// or more digits (`scr_seq_0139_EVERYWHERE` -> 139, `000_DUMMY` -> 0).
-    fn narc_member_index(member: &str) -> Option<i64> {
-        let mut rest = member;
-        loop {
-            let start = rest.find(|c: char| c.is_ascii_digit())?;
-            let digits = &rest[start..];
-            let end = digits
-                .find(|c: char| !c.is_ascii_digit())
-                .unwrap_or(digits.len());
-            if end >= 3 {
-                return digits[..end].parse().ok();
-            }
-            rest = &digits[end..];
-        }
     }
 
     /// Define `ENCDATA_<map>` wild-encounter bank constants from HGSS's
@@ -1589,40 +1507,17 @@ mod tests {
     }
 
     fn expected_hgss_script_from_fixture(root: &Path) -> std::io::Result<Option<(usize, String)>> {
-        // Workspace loads `scr_seq` first and `script` second, so `script` wins on collisions.
-        let precedence_dirs = [
-            root.join("files/fielddata/script"),
-            root.join("files/fielddata/script/scr_seq"),
-        ];
-
-        for dir in precedence_dirs {
-            if !dir.exists() {
-                continue;
-            }
-
-            let mut parsed = Vec::new();
-            for entry in fs::read_dir(dir)? {
-                let entry = entry?;
-                if !entry.file_type()?.is_file() {
-                    continue;
-                }
-
-                let Some(file_name) = entry.file_name().to_str().map(str::to_string) else {
-                    continue;
-                };
-
-                if let Some((id, script_name)) = parse_hgss_script_filename_for_test(&file_name) {
-                    parsed.push((id, script_name));
-                }
-            }
-
-            parsed.sort_by_key(|(id, _)| *id);
-            if let Some(first) = parsed.into_iter().next() {
-                return Ok(Some(first));
+        let mut parsed = Vec::new();
+        for entry in fs::read_dir(root.join("files/fielddata/script/scr_seq"))? {
+            let file_name = entry?.file_name();
+            if let Some(script) = file_name
+                .to_str()
+                .and_then(parse_hgss_script_filename_for_test)
+            {
+                parsed.push(script);
             }
         }
-
-        Ok(None)
+        Ok(parsed.into_iter().min())
     }
 
     /// The build output a Platinum decomp needs before it opens.
@@ -1630,6 +1525,13 @@ mod tests {
         let maps = root.join("build/res/field/maps");
         fs::create_dir_all(&maps).unwrap();
         fs::write(maps.join("headers.h"), "").unwrap();
+    }
+
+    /// The build output an HGSS decomp needs before it opens.
+    fn write_hgss_build_output(root: &Path) {
+        let msgdata = root.join("build/heartgold.us/files/msgdata");
+        fs::create_dir_all(&msgdata).unwrap();
+        fs::write(msgdata.join("msg.naix"), "").unwrap();
     }
 
     fn write_command_database_var_flag_fixture(root: &Path) -> PathBuf {
@@ -2008,6 +1910,7 @@ mod tests {
         let root = dir.path().join("totally_generic_project");
 
         fs::create_dir_all(root.join("files/fielddata/script/scr_seq")).unwrap();
+        write_hgss_build_output(&root);
 
         let ws = Workspace::open(&root).unwrap();
 
@@ -2022,6 +1925,7 @@ mod tests {
         let root = dir.path().join("totally_generic_project");
 
         fs::create_dir_all(root.join("files/fielddata/script/scr_seq")).unwrap();
+        write_hgss_build_output(&root);
         write_command_database_var_flag_fixture(&root);
 
         let ws = Workspace::open_decomp(&root).unwrap();
@@ -2220,6 +2124,7 @@ mod tests {
 
         fs::create_dir_all(root.join("include/constants")).unwrap();
         fs::create_dir_all(root.join("files/fielddata/script/scr_seq")).unwrap();
+        write_hgss_build_output(&root);
         fs::write(
             root.join("files/fielddata/script/scr_seq/scr_seq_0003_D01R0101.s"),
             "",
@@ -2241,38 +2146,13 @@ mod tests {
     }
 
     #[test]
-    fn test_open_decomp_hgss_loads_msg_header_symbols() {
-        let dir = tempdir().unwrap();
-        let root = dir.path().join("generic_hgss_project");
-
-        fs::create_dir_all(root.join("include/constants")).unwrap();
-        fs::create_dir_all(root.join("files/msgdata/msg")).unwrap();
-        fs::write(
-            root.join("files/msgdata/msg/msg_0139_D49R0102.h"),
-            concat!(
-                "#ifndef MSG_0139_D49R0102_H\n",
-                "#define MSG_0139_D49R0102_H\n",
-                "#define msg_0139_D49R0102_00000 0\n",
-                "#define msg_0139_D49R0102_00004 4\n",
-                "#endif\n"
-            ),
-        )
-        .unwrap();
-
-        let ws = Workspace::open(&root).unwrap();
-
-        assert_eq!(ws.family, GameFamily::HGSS);
-        assert_eq!(ws.resolve_constant("msg_0139_D49R0102_00000"), Some(0));
-        assert_eq!(ws.resolve_constant("msg_0139_D49R0102_00004"), Some(4));
-    }
-
-    #[test]
     fn test_open_decomp_hgss_loads_event_header_symbols() {
         let dir = tempdir().unwrap();
         let root = dir.path().join("generic_hgss_project");
 
         fs::create_dir_all(root.join("include/constants")).unwrap();
         fs::create_dir_all(root.join("files/fielddata/script/scr_seq")).unwrap();
+        write_hgss_build_output(&root);
         fs::write(
             root.join("files/fielddata/script/scr_seq/event_D02R0101.h"),
             concat!(
@@ -2294,95 +2174,14 @@ mod tests {
     }
 
     #[test]
-    fn test_open_decomp_hgss_fieldmap_parses_without_generated_narc_headers() {
-        let dir = tempdir().unwrap();
-        let root = dir.path().join("generic_hgss_project");
-
-        fs::create_dir_all(root.join("include/constants")).unwrap();
-        fs::create_dir_all(root.join("src")).unwrap();
-        fs::create_dir_all(root.join("files/fielddata/script/scr_seq")).unwrap();
-
-        fs::write(
-            root.join("include/constants/std_script.h"),
-            concat!(
-                "#define _std_misc 2000\n",
-                "#define _std_scratch_card 10500\n"
-            ),
-        )
-        .unwrap();
-        fs::write(
-            root.join("src/fieldmap.c"),
-            concat!(
-                "const struct ScriptBankMapping sScriptBankMapping[30] = {\n",
-                "    { _std_scratch_card, NARC_scr_seq_scr_seq_0263_bin, NARC_msg_msg_0433_bin },\n",
-                "    { _std_misc, NARC_scr_seq_scr_seq_0003_bin, NARC_msg_msg_0040_bin },\n",
-                "};\n"
-            ),
-        )
-        .unwrap();
-        fs::write(
-            root.join("files/fielddata/script/scr_seq/scr_seq_0003.s"),
-            "",
-        )
-        .unwrap();
-
-        let ws = Workspace::open_decomp(&root).unwrap();
-
-        assert_eq!(ws.family, GameFamily::HGSS);
-
-        let entry = ws.global_script_table.lookup(10500).unwrap();
-        assert_eq!(entry.min_script_id, 10500);
-        assert_eq!(entry.script_file_id, 263);
-        assert_eq!(entry.text_archive_id, 433);
-
-        let entry = ws.global_script_table.lookup(2000).unwrap();
-        assert_eq!(entry.min_script_id, 2000);
-        assert_eq!(entry.script_file_id, 3);
-        assert_eq!(entry.text_archive_id, 40);
-    }
-
-    #[test]
-    fn test_open_decomp_hgss_still_loads_global_constants_from_include_constants() {
-        let dir = tempdir().unwrap();
-        let root = dir.path().join("generic_hgss_project");
-
-        fs::create_dir_all(root.join("include/constants")).unwrap();
-        fs::write(
-            root.join("include/constants/test_flags.h"),
-            "#define STICKS_ACTIVE 123\n",
-        )
-        .unwrap();
-        fs::create_dir_all(root.join("files/msgdata/msg")).unwrap();
-        fs::write(
-            root.join("files/msgdata/msg/msg_0014.h"),
-            "#define msg_0014_00000 0\n",
-        )
-        .unwrap();
-
-        let ws = Workspace::open(&root).unwrap();
-
-        assert_eq!(ws.family, GameFamily::HGSS);
-        assert_eq!(ws.resolve_constant("STICKS_ACTIVE"), Some(123));
-        assert_eq!(ws.resolve_constant("msg_0014_00000"), Some(0));
-    }
-
-    #[test]
     fn test_open_decomp_hgss_symbol_scan_ignores_non_utf8_non_header_files() {
         let dir = tempdir().unwrap();
         let root = dir.path().join("generic_hgss_project");
 
         fs::create_dir_all(root.join("include/constants")).unwrap();
-        fs::create_dir_all(root.join("files/msgdata/msg")).unwrap();
         fs::create_dir_all(root.join("files/fielddata/script/scr_seq")).unwrap();
+        write_hgss_build_output(&root);
 
-        fs::write(
-            root.join("files/msgdata/msg/msg_0139_D49R0102.h"),
-            concat!(
-                "#define msg_0139_D49R0102_00000 0\n",
-                "#define msg_0139_D49R0102_00004 4\n"
-            ),
-        )
-        .unwrap();
         fs::write(
             root.join("files/fielddata/script/scr_seq/event_D02R0101.h"),
             concat!(
@@ -2392,16 +2191,6 @@ mod tests {
         )
         .unwrap();
 
-        fs::write(
-            root.join("files/msgdata/msg/msg_0139_D49R0102.bin"),
-            [0xFF_u8, 0xFE_u8, 0x00_u8, 0x01_u8],
-        )
-        .unwrap();
-        fs::write(
-            root.join("files/msgdata/msg/msg_0139_D49R0102.gmm"),
-            [0xFF_u8, 0xFE_u8, 0x00_u8, 0x01_u8],
-        )
-        .unwrap();
         fs::write(
             root.join("files/fielddata/script/scr_seq/scr_seq_0007_D02R0101.bin"),
             [0xFF_u8, 0xFE_u8, 0x00_u8, 0x01_u8],
@@ -2416,8 +2205,6 @@ mod tests {
         let ws = Workspace::open(&root).unwrap();
 
         assert_eq!(ws.family, GameFamily::HGSS);
-        assert_eq!(ws.resolve_constant("msg_0139_D49R0102_00000"), Some(0));
-        assert_eq!(ws.resolve_constant("msg_0139_D49R0102_00004"), Some(4));
         assert_eq!(ws.resolve_constant("obj_D02R0101_player"), Some(7));
         assert_eq!(ws.resolve_constant("obj_D02R0101_gsrivel"), Some(0));
     }
@@ -2429,6 +2216,7 @@ mod tests {
 
         fs::create_dir_all(root.join("include/constants")).unwrap();
         fs::create_dir_all(root.join("files/fielddata/script/scr_seq")).unwrap();
+        write_hgss_build_output(&root);
 
         let ws = Workspace::open(&root).unwrap();
 
@@ -3216,7 +3004,6 @@ mod tests {
             dir.path(),
             &[
                 "src/data/map_headers.h",
-                "src/fieldmap.c",
                 "files/fielddata/script/scr_seq",
                 "src/script_manager.c",
             ],

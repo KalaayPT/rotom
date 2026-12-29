@@ -1820,6 +1820,9 @@ mod tests {
         // HGSS, since pokeplatinum's own build assembles `.s` files.
         let source_root = root.join("files/fielddata/script/scr_seq");
         fs::create_dir_all(&source_root).unwrap();
+        let msgdata = root.join("build/heartgold.us/files/msgdata");
+        fs::create_dir_all(&msgdata).unwrap();
+        fs::write(msgdata.join("msg.naix"), "").unwrap();
         fs::write(
             source_root.join("scr_seq_0001.s"),
             "#define LOCAL_CONST 1\n#define LOCAL_ALIAS LOCAL_CONST\n\n    ScriptEntry Test\n    ScriptEntryEnd\n\nTest:\n    End\n",

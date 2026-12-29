@@ -1470,12 +1470,7 @@ metang_generators = {
             return;
         };
 
-        let gmm_path = root.join("files/msgdata/msg/msg_0237.gmm");
-        assert!(
-            gmm_path.is_file(),
-            "missing species archive fixture for canonicalization test: {}",
-            gmm_path.display()
-        );
+        let json_path = root.join("files/msgdata/msg/msg_0237.json");
         let species_constants_path = root.join("include/constants/species.h");
         assert!(
             species_constants_path.is_file(),
@@ -1483,50 +1478,9 @@ metang_generators = {
             species_constants_path.display()
         );
 
-        let gmm = std::fs::read_to_string(&gmm_path).unwrap();
-        let row_regex = Regex::new(
-            r#"(?s)<row id="[^"]+" index="(?P<index>\d+)">.*?<language name="English">(?P<text>.*?)</language>"#,
-        )
-        .unwrap();
-        let mut rows = vec![String::new(); 496];
-        for captures in row_regex.captures_iter(&gmm) {
-            let index: usize = captures["index"].parse().unwrap();
-            let text = captures["text"]
-                .replace("&lt;", "<")
-                .replace("&gt;", ">")
-                .replace("&amp;", "&");
-            if index < rows.len() {
-                rows[index] = text;
-            }
-        }
-        assert!(
-            rows.iter().all(|row| !row.is_empty()),
-            "failed to extract all HGSS species rows from {}",
-            gmm_path.display()
-        );
-
-        let dir = tempdir().unwrap();
-        let json_path = dir.path().join("hgss_species.json");
-        let messages: Vec<_> = rows
-            .iter()
-            .enumerate()
-            .map(|(index, text)| {
-                serde_json::json!({
-                    "id": format!("msg_0237_{index:05}"),
-                    "en_US": text,
-                })
-            })
-            .collect();
-        std::fs::write(
-            &json_path,
-            serde_json::to_string_pretty(&serde_json::json!({ "messages": messages })).unwrap(),
-        )
-        .unwrap();
-
         let define_regex =
-            Regex::new(r#"^\s*#define\s+(?P<name>SPECIES_[A-Z0-9_]+)\s+(?P<value>\d+)\s*$"#)
-                .unwrap();
-        let mut expected_symbols = vec![String::new(); rows.len()];
+            Regex::new(r"^\s*#define\s+(?P<name>SPECIES_[A-Z0-9_]+)\s+(?P<value>\d+)\s*$").unwrap();
+        let mut expected_symbols = vec![String::new(); 496];
         for line in std::fs::read_to_string(&species_constants_path)
             .unwrap()
             .lines()
@@ -1559,7 +1513,7 @@ metang_generators = {
             assert_eq!(
                 table.resolve_constant(symbol),
                 Some(index as i64),
-                "files/msgdata/msg/msg_0237.gmm row {} did not canonicalize to {}",
+                "files/msgdata/msg/msg_0237.json row {} did not canonicalize to {}",
                 index,
                 symbol
             );

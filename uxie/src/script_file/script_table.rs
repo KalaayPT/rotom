@@ -4,7 +4,7 @@
 //! symbolic script names to their numeric file IDs.
 //!
 //! HGSS decomp projects don't use `scripts.order`; script files are named by
-//! NARC index in `files/fielddata/script` (for example,
+//! NARC index in `files/fielddata/script/scr_seq` (for example,
 //! `scr_seq_0081_D32R0102.s`). Those names can be loaded with
 //! [`ScriptTable::load_hgss_script_dir`].
 
@@ -132,7 +132,7 @@ impl ScriptTable {
 
     /// Loads HGSS script names from an ID-based script directory.
     ///
-    /// The expected filename format is `scr_seq_XXXX*.(s|rotom)`, where `XXXX`
+    /// The expected filename format is `scr_seq_XXXX*.(s|rotom|json)`, where `XXXX`
     /// is the script file ID in decimal. IDs are used directly as table indices.
     pub fn load_hgss_script_dir(&mut self, dir: impl AsRef<Path>) -> std::io::Result<()> {
         let mut parsed: Vec<(usize, String, PathBuf)> = Vec::new();
@@ -351,7 +351,8 @@ fn parse_hgss_script_filename(file_name: &str) -> Result<Option<(usize, String)>
 
     let stem = file_name
         .strip_suffix(".s")
-        .or_else(|| file_name.strip_suffix(".rotom"));
+        .or_else(|| file_name.strip_suffix(".rotom"))
+        .or_else(|| file_name.strip_suffix(".json"));
     let Some(stem) = stem else {
         return Ok(None);
     };
@@ -387,9 +388,8 @@ fn parse_hgss_script_filename(file_name: &str) -> Result<Option<(usize, String)>
 mod tests {
     use super::*;
     use proptest::prelude::*;
-    use std::collections::BTreeMap;
     use std::fs;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
     use tempfile::tempdir;
 
     fn unique_names_strategy() -> impl Strategy<Value = Vec<String>> {
@@ -553,52 +553,6 @@ mod tests {
             .collect())
     }
 
-    fn collect_hgss_script_names_with_precedence(
-        dirs: &[PathBuf],
-    ) -> std::io::Result<BTreeMap<usize, String>> {
-        let mut by_id = BTreeMap::new();
-
-        for dir in dirs {
-            if !dir.exists() {
-                continue;
-            }
-
-            let mut parsed = Vec::new();
-            for entry in fs::read_dir(dir)? {
-                let entry = entry?;
-                if !entry.file_type()?.is_file() {
-                    continue;
-                }
-
-                let Some(file_name) = entry.file_name().to_str().map(str::to_string) else {
-                    continue;
-                };
-
-                if let Some((id, script_name)) =
-                    parse_hgss_script_filename(&file_name).map_err(|e| {
-                        std::io::Error::new(
-                            std::io::ErrorKind::InvalidData,
-                            format!(
-                                "Failed to parse HGSS script filename '{}' in {}: {e}",
-                                file_name,
-                                dir.display()
-                            ),
-                        )
-                    })?
-                {
-                    parsed.push((id, script_name));
-                }
-            }
-
-            parsed.sort_by_key(|(id, _)| *id);
-            for (id, script_name) in parsed {
-                by_id.insert(id, script_name);
-            }
-        }
-
-        Ok(by_id)
-    }
-
     #[test]
     fn integration_load_order_file_platinum_real_fixture() {
         let Some(root) = crate::test_env::fixture_path(
@@ -637,46 +591,6 @@ mod tests {
             assert_eq!(table.get_name(idx), Some(name.as_str()));
             assert_eq!(table.get_id(name), Some(idx));
         }
-    }
-
-    #[test]
-    fn integration_load_hgss_script_dir_real_fixture() {
-        let Some(root) = crate::test_env::fixture_path(
-            "decomp/pokeheartgold",
-            "script table integration test (HGSS decomp)",
-        ) else {
-            return;
-        };
-
-        // Keep the same precedence as workspace decomp bootstrap.
-        let dirs = vec![
-            root.join("files/fielddata/script/scr_seq"),
-            root.join("files/fielddata/script"),
-        ];
-
-        let expected = collect_hgss_script_names_with_precedence(&dirs).unwrap();
-        if expected.is_empty() {
-            eprintln!(
-                "Skipping script table integration test (HGSS decomp): no scr_seq_XXXX*.s files under {}",
-                root.display()
-            );
-            return;
-        }
-
-        let mut table = ScriptTable::new();
-        for dir in &dirs {
-            if dir.exists() {
-                table.load_hgss_script_dir(dir).unwrap();
-            }
-        }
-
-        let (first_id, first_name) = expected.first_key_value().unwrap();
-        assert_eq!(table.get_name(*first_id), Some(first_name.as_str()));
-        assert_eq!(table.get_id(first_name), Some(*first_id));
-
-        let (last_id, last_name) = expected.last_key_value().unwrap();
-        assert_eq!(table.get_name(*last_id), Some(last_name.as_str()));
-        assert_eq!(table.get_id(last_name), Some(*last_id));
     }
 
     proptest! {

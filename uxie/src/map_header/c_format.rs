@@ -166,8 +166,8 @@ pub fn parsed_to_hgss_header(
     if let Some(v) = resolve_field_value(parsed, "momCallIntroParam", symbols)? {
         h.unknown1 = v as u8;
     }
-    if let Some(v) = resolve_field_bool(parsed, "isKanto", symbols)? {
-        h.kanto_flag = v;
+    if let Some(v) = resolve_field_value(parsed, "regionNo", symbols)? {
+        h.kanto_flag = v != 0;
     }
     if let Some(v) = resolve_field_value(parsed, "weather", symbols)? {
         h.weather_id = v as u8;
@@ -337,7 +337,7 @@ mod tests {
         .mapsec = 13,
         .areaIcon = 14,
         .momCallIntroParam = 15,
-        .isKanto = TRUE,
+        .regionNo = 1,
         .weather = 16,
         .mapType = 17,
         .cameraType = 18,

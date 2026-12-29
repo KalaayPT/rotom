@@ -1143,10 +1143,6 @@ impl ConstantDb {
             return Ok(true);
         }
 
-        if SymbolTable::try_load_gmm_fallback(table, parent_dir, include_dirs, include_path)? {
-            return Ok(true);
-        }
-
         Err(std::io::Error::new(
             std::io::ErrorKind::NotFound,
             format!(

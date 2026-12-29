@@ -22,7 +22,7 @@ pub use rom_header::RomHeader;
 pub use script_file::ScriptTable;
 pub use text_bank::{
     GameStrings, TextArchive, TextBankTable, decode_text_archives, encode_text_archives,
-    read_gmm_file_messages, read_text_archive_bin,
+    read_text_archive_bin,
 };
 pub use workspace::{ProjectType, Workspace};
 

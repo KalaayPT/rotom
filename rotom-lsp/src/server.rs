@@ -139,7 +139,14 @@ impl RotomServer {
         let file_name = path.file_name().and_then(|s| s.to_str());
         if matches!(
             file_name,
-            Some("rotom.toml" | "scripts.order" | "fieldmap.c" | "arm9.bin" | "mapbuild.stamp")
+            Some(
+                "rotom.toml"
+                    | "scripts.order"
+                    | "script_manager.c"
+                    | "arm9.bin"
+                    | "mapbuild.stamp"
+                    | "msg.naix"
+            )
         ) {
             return true;
         }
@@ -179,9 +186,10 @@ impl RotomServer {
         let watchers = [
             "**/rotom.toml",
             "**/scripts.order",
-            "**/src/fieldmap.c",
+            "**/src/script_manager.c",
             "**/arm9.bin",
             "**/mapbuild.stamp",
+            "**/msg.naix",
             "**/.rotom/command_database/**/*.json",
             "**/include/**/*.{h,inc,json}",
             "**/generated/**/*.{h,inc,json}",
@@ -1318,9 +1326,10 @@ mod tests {
             vec![
                 "**/rotom.toml",
                 "**/scripts.order",
-                "**/src/fieldmap.c",
+                "**/src/script_manager.c",
                 "**/arm9.bin",
                 "**/mapbuild.stamp",
+                "**/msg.naix",
                 "**/.rotom/command_database/**/*.json",
                 "**/include/**/*.{h,inc,json}",
                 "**/generated/**/*.{h,inc,json}",

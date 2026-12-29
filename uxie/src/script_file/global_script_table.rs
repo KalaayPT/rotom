@@ -17,7 +17,7 @@
 //!
 //! The table can be loaded from:
 //! - **HGSS binary**: Read from arm9.bin (pointer at 0x40164)
-//! - **HGSS decomp**: Parse `src/fieldmap.c` `sScriptBankMapping` table
+//! - **HGSS decomp**: Parse `src/script_manager.c` `sScriptBankMapping` table
 //! - **Platinum decomp**: Parse the `SCRIPT_RANGE_TABLE` macro in
 //!   `include/constants/field/script_ranges.h`
 //! - **Platinum binary**: Hardcoded (no clean table in binary)
@@ -43,7 +43,7 @@ const HGSS_MEMORY_BASE: u32 = 0x0200_0000;
 const PLATINUM_TABLE_ENTRY_COUNT: usize = 30;
 
 /// Regex to match HGSS sScriptBankMapping array entries:
-/// `{ _std_scratch_card, NARC_scr_seq_scr_seq_0263_bin, NARC_msg_msg_0433_bin },`
+/// `{ _std_scratch_card, scr_seq_0263_bin, msg_0433 },`
 static RE_HGSS_ENTRY: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\{\s*([A-Za-z0-9_]+)\s*,\s*([A-Za-z0-9_]+)\s*,\s*([A-Za-z0-9_]+)\s*\}").unwrap()
 });
@@ -55,19 +55,6 @@ static RE_PLATINUM_TABLE_ENTRY: LazyLock<Regex> = LazyLock::new(|| {
         .unwrap()
 });
 
-fn parse_hgss_narc_member_id(s: &str) -> Option<i64> {
-    let digits = s
-        .strip_prefix("NARC_scr_seq_scr_seq_")
-        .or_else(|| s.strip_prefix("NARC_msg_msg_"))?
-        .strip_suffix("_bin")?;
-
-    if !digits.chars().all(|c| c.is_ascii_digit()) {
-        return None;
-    }
-
-    digits.parse::<i64>().ok()
-}
-
 fn resolve_value(s: &str, symbols: &SymbolTable) -> Option<i64> {
     if let Ok(v) = s.parse::<i64>() {
         return Some(v);
@@ -77,9 +64,7 @@ fn resolve_value(s: &str, symbols: &SymbolTable) -> Option<i64> {
             return Some(v);
         }
     }
-    symbols
-        .resolve_constant(s)
-        .or_else(|| parse_hgss_narc_member_id(s))
+    symbols.resolve_constant(s)
 }
 
 /// Semantic identity for a global script range.
@@ -592,11 +577,10 @@ impl GlobalScriptTable {
         Ok(Self::from_entries(entries))
     }
 
-    /// Parse HGSS `sScriptBankMapping` table from fieldmap.c source.
+    /// Parse HGSS `sScriptBankMapping` table from script_manager.c source.
     ///
     /// Requires a `SymbolTable` to resolve symbolic constants like
-    /// `_std_scratch_card`. Generated HGSS `NARC_*_XXXX_bin` member names are
-    /// also accepted directly, so unbuilt decomp checkouts can still parse.
+    /// `_std_scratch_card`.
     pub fn from_hgss_decomp(content: &str, symbols: &SymbolTable) -> Option<Self> {
         let start = content.find("sScriptBankMapping")?;
         let block_start = content[start..].find('{')?;
@@ -630,7 +614,7 @@ impl GlobalScriptTable {
         Some(Self::from_entries(entries))
     }
 
-    /// Parse HGSS `sScriptBankMapping` from fieldmap.c file path.
+    /// Parse HGSS `sScriptBankMapping` from script_manager.c file path.
     pub fn from_hgss_decomp_file(
         path: impl AsRef<Path>,
         symbols: &SymbolTable,
@@ -1197,16 +1181,16 @@ mod tests {
     fn test_hgss_decomp_parsing() {
         let mut symbols = SymbolTable::new();
         symbols.insert_define("_std_scratch_card".to_string(), 10500);
-        symbols.insert_define("NARC_scr_seq_scr_seq_0263_bin".to_string(), 263);
-        symbols.insert_define("NARC_msg_msg_0433_bin".to_string(), 0x1B1);
+        symbols.insert_define("scr_seq_0263_bin".to_string(), 263);
+        symbols.insert_define("msg_0433".to_string(), 0x1B1);
         symbols.insert_define("_std_misc".to_string(), 2000);
-        symbols.insert_define("NARC_scr_seq_scr_seq_0003_bin".to_string(), 3);
-        symbols.insert_define("NARC_msg_msg_0040_bin".to_string(), 0x28);
+        symbols.insert_define("scr_seq_0003_bin".to_string(), 3);
+        symbols.insert_define("msg_0040".to_string(), 0x28);
 
         let content = r"
 const struct ScriptBankMapping sScriptBankMapping[30] = {
-    { _std_scratch_card, NARC_scr_seq_scr_seq_0263_bin, NARC_msg_msg_0433_bin },
-    { _std_misc, NARC_scr_seq_scr_seq_0003_bin, NARC_msg_msg_0040_bin },
+    { _std_scratch_card, scr_seq_0263_bin, msg_0433 },
+    { _std_misc, scr_seq_0003_bin, msg_0040 },
 };
 ";
 
@@ -1226,12 +1210,12 @@ const struct ScriptBankMapping sScriptBankMapping[30] = {
     #[test]
     fn test_hgss_decomp_parsing_accepts_numeric_script_id_literal() {
         let mut symbols = SymbolTable::new();
-        symbols.insert_define("NARC_scr_seq_scr_seq_0734_bin".to_string(), 734);
-        symbols.insert_define("NARC_msg_msg_0444_bin".to_string(), 444);
+        symbols.insert_define("scr_seq_0734_bin".to_string(), 734);
+        symbols.insert_define("msg_0444".to_string(), 444);
 
         let content = r"
 const struct ScriptBankMapping sScriptBankMapping[30] = {
-    { 10300, NARC_scr_seq_scr_seq_0734_bin, NARC_msg_msg_0444_bin },
+    { 10300, scr_seq_0734_bin, msg_0444 },
 };
 ";
 
@@ -1242,33 +1226,6 @@ const struct ScriptBankMapping sScriptBankMapping[30] = {
         assert_eq!(entry.min_script_id, 10300);
         assert_eq!(entry.script_file_id, 734);
         assert_eq!(entry.text_archive_id, 444);
-    }
-
-    #[test]
-    fn test_hgss_decomp_parsing_without_generated_narc_symbols() {
-        let mut symbols = SymbolTable::new();
-        symbols.insert_define("_std_scratch_card".to_string(), 10500);
-        symbols.insert_define("_std_misc".to_string(), 2000);
-
-        let content = r"
-const struct ScriptBankMapping sScriptBankMapping[30] = {
-    { _std_scratch_card, NARC_scr_seq_scr_seq_0263_bin, NARC_msg_msg_0433_bin },
-    { _std_misc, NARC_scr_seq_scr_seq_0003_bin, NARC_msg_msg_0040_bin },
-};
-";
-
-        let table = GlobalScriptTable::from_hgss_decomp(content, &symbols).unwrap();
-        assert_eq!(table.len(), 2);
-
-        let entry = table.lookup(10500).unwrap();
-        assert_eq!(entry.min_script_id, 10500);
-        assert_eq!(entry.script_file_id, 263);
-        assert_eq!(entry.text_archive_id, 433);
-
-        let entry = table.lookup(2000).unwrap();
-        assert_eq!(entry.min_script_id, 2000);
-        assert_eq!(entry.script_file_id, 3);
-        assert_eq!(entry.text_archive_id, 40);
     }
 
     #[test]
@@ -1324,9 +1281,9 @@ const struct ScriptBankMapping sScriptBankMapping[30] = {
 
     #[test]
     fn test_hgss_decomp_real_fixture_matches_hgss_binary() {
-        let Some(fieldmap_path) = crate::test_env::fixture_file(
+        let Some(script_manager_path) = crate::test_env::fixture_file(
             "decomp/pokeheartgold",
-            &["src/fieldmap.c"],
+            &["src/script_manager.c"],
             "HGSS decomp global-script-table integration test",
         ) else {
             return;
@@ -1340,14 +1297,14 @@ const struct ScriptBankMapping sScriptBankMapping[30] = {
             return;
         };
 
-        let decomp_root = fieldmap_path
+        let decomp_root = script_manager_path
             .parent()
             .and_then(std::path::Path::parent)
-            .expect("fieldmap.c should be under <decomp>/src");
+            .expect("script_manager.c should be under <decomp>/src");
 
         let ws = crate::workspace::Workspace::open_decomp(decomp_root).unwrap();
         let decomp_table =
-            GlobalScriptTable::from_hgss_decomp_file(&fieldmap_path, &ws.symbols).unwrap();
+            GlobalScriptTable::from_hgss_decomp_file(&script_manager_path, &ws.symbols).unwrap();
         let binary_table = GlobalScriptTable::from_hgss_binary_file(arm9_path).unwrap();
 
         assert_eq!(decomp_table.len(), HGSS_TABLE_ENTRY_COUNT);
