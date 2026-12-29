@@ -482,6 +482,9 @@ fn test_platinum_decomp_builds_after_conversion() {
     let fixture = fixture_root().join("decomp/pokeplatinum");
     let project = persistent_test_dir("build_platinum_decomp");
     copy_fixture(&fixture, &project);
+    // Init has to patch the build even when the closest repository is another one,
+    // here rotom's.
+    std::fs::remove_dir_all(project.join(".git")).expect("remove .git failed");
     run_rotom(&["init", "--non-interactive"], &project).expect("init failed");
     run_rotom(&["convert", "--non-interactive"], &project).expect("conversion failed");
 

@@ -186,9 +186,19 @@ fn patch_platinum_build(root: &Path) -> Result<bool> {
         action: "Failed to write",
         path: patch,
     })?;
+    let absolute_root = std::path::absolute(root).context(IoSnafu {
+        action: "Failed to resolve",
+        path: root,
+    })?;
     let output = std::process::Command::new("git")
         .args(["apply", PLATINUM_PATCH_PATH])
         .current_dir(root)
+        // In a project without its own repository, git would find one further up and
+        // skip every file while still reporting success.
+        .env(
+            "GIT_CEILING_DIRECTORIES",
+            absolute_root.parent().unwrap_or(&absolute_root),
+        )
         .output()
         .context(StdIoSnafu {
             action: "Failed to run git, which rotom needs to change pokeplatinum's build files. Install git and run `rotom init` again",
