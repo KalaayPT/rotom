@@ -1164,6 +1164,34 @@ mod tests {
     }
 
     #[test]
+    fn slots_can_be_written_with_constants() {
+        let db = load_test_db();
+        let compile =
+            |source: &str| compile(source, db, &ConstantDb::new(), BinaryQuirk::default());
+
+        // `-` separates the ends of a range, except in parentheses.
+        let constants = "alias 4 as LAST\n\n\
+            script A #[1-LAST, LAST + 2-LAST + 3]:\n    End\n\n\
+            script B #[(LAST * 2 - 3), 8]:\n    LockAll\n    End\n";
+        let numbers = "script A #[1-4, 6-7]:\n    End\n\n\
+            script B #[5, 8]:\n    LockAll\n    End\n";
+        let compiled = compile(constants).unwrap();
+        assert_eq!(compiled.bytes, compile(numbers).unwrap().bytes);
+        assert!(compiled.warnings.is_empty(), "{:?}", compiled.warnings);
+
+        for (slots, expected) in [
+            ("1-MISSING", "Could not resolve 'MISSING'"),
+            ("LAST-1", "Range 4-1 is empty"),
+            ("(LAST - 4)", "not #0"),
+            ("1-LAST * 20000", "not #80000"),
+        ] {
+            let source = format!("alias 4 as LAST\n\nscript A #[{slots}]:\n    End\n");
+            let error = compile(&source).err().expect(slots).to_string();
+            assert!(error.contains(expected), "{slots}: {error}");
+        }
+    }
+
+    #[test]
     fn is_levelscript_path_matches_known_naming_conventions() {
         assert!(super::is_levelscript_path(Path::new("map_init_main.s")));
         assert!(super::is_levelscript_path(Path::new("event_hdr.s")));

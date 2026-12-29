@@ -31,6 +31,7 @@ use std::process::Command;
 
 use sha2::{Digest, Sha256};
 
+use rotom::compiler::ir::TopLevelItem;
 use rotom::project::config::{
     DatabaseConfig, PathsConfig, ProjectMetadata, ProjectTypeConfig, RotomConfig, WorkspaceConfig,
 };
@@ -140,6 +141,25 @@ fn compile_decomp_fixture(
     run_rotom(&["convert", "--non-interactive"], &project).expect("baseline conversion failed");
     run_rotom(&["compile"], &project).expect("baseline compilation failed");
     project
+}
+
+/// The jump-table slots of each public script in a compiled file, in file order.
+fn script_slots(compiled: &Path) -> Vec<Vec<u32>> {
+    let bytes = std::fs::read(compiled).expect("read compiled script");
+    let output = rotom::decompile_to_ir(bytes, rotom::DatabaseV2::test_platinum())
+        .expect("disassemble compiled script");
+    let rotom::ScriptOutput::Normal { items, .. } = output else {
+        panic!("{} is a level script", compiled.display());
+    };
+    items
+        .iter()
+        .filter_map(|item| match item {
+            TopLevelItem::Function(script) if script.is_public() => {
+                Some(script.jump_table_slots().map(|(slot, _)| slot).collect())
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 // ── Hashing helpers ────────────────────────────────────────────────────────────
@@ -472,8 +492,9 @@ fn test_lifecycle_platinum_decomp() {
 /// Pokeplatinum: init (patches the build) → convert → build from scratch with
 /// pokeplatinum's own build system → compare with the unmodified fixture's build.
 ///
-/// Then move every object in one map's events and build again. Scripts name
-/// objects, so the build has to notice that the script needs a recompile.
+/// Then move every object in one map's events, add a trainer, and build again.
+/// Scripts name objects and `battles` has one slot per trainer, so the build has
+/// to notice that both scripts need a recompile.
 #[test]
 fn test_platinum_decomp_builds_after_conversion() {
     const MAPS: &str = "build/res/field/maps";
@@ -527,7 +548,45 @@ fn test_platinum_decomp_builds_after_conversion() {
         serde_json::from_slice(&std::fs::read(&events_path).unwrap()).unwrap();
     events["object_events"].as_array_mut().unwrap().reverse();
     std::fs::write(&events_path, events.to_string()).unwrap();
+
+    let battles_path = project.join(MAPS).join("scripts.p/scripts_battles");
+    let mut expected_battles = script_slots(&battles_path);
+    let edit = |file: &str, old: &str, new: &str| {
+        let path = project.join(file);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains(old), "{file} has no {old:?}");
+        std::fs::write(&path, text.replacen(old, new, 1)).unwrap();
+    };
+    edit(
+        "generated/trainers.txt",
+        "\nMAX_TRAINERS",
+        "\nTRAINER_ADDED\nMAX_TRAINERS",
+    );
+    edit(
+        "generated/vars_flags.txt",
+        "\nTRAINER_DEFEATED_FLAGS_END = FLAG_DEFEATED_TRAINER_COMMANDER_JUPITER_STARK_MOUNTAIN\n",
+        "\nFLAG_DEFEATED_TRAINER_ADDED\nTRAINER_DEFEATED_FLAGS_END = FLAG_DEFEATED_TRAINER_ADDED\n",
+    );
+    std::fs::copy(
+        project.join("res/trainers/data/youngster_tyler.json"),
+        project.join("res/trainers/data/added.json"),
+    )
+    .unwrap();
+
     build_maps();
+
+    // The shared trainer script gets one more slot, which moves the script for
+    // trainers walking up to the player from the last slot to the next one.
+    let [trainer, approaching] = expected_battles.as_mut_slice() else {
+        panic!("battles should have two public scripts");
+    };
+    trainer.push(approaching[0]);
+    approaching[0] += 1;
+    assert!(
+        script_slots(&battles_path) == expected_battles,
+        "the build did not add a slot for the new trainer"
+    );
+
     let built_script = std::fs::read(&script_path).unwrap();
     assert!(
         built_script != old_script,

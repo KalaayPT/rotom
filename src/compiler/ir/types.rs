@@ -5,8 +5,6 @@
 
 use std::fmt;
 
-use crate::compiler::ast::FunctionHeader;
-
 /// An IR opcode - either a command or a label
 #[derive(Debug, Clone)]
 pub enum IrOpcode {
@@ -67,6 +65,14 @@ impl Arg {
             Arg::Value(_) => panic!("called unwrap_pointer on {:?}", self),
         }
     }
+}
+
+/// One name of a script, with the jump-table slot it fills when it is public.
+#[derive(Debug, Clone)]
+pub struct FunctionHeader {
+    pub name: String,
+    pub id: Option<u32>,
+    pub is_public: bool,
 }
 
 /// A script in the IR, with one or more headers (for stacked entry points)
@@ -142,8 +148,7 @@ pub enum OperandType {
 
 #[cfg(test)]
 mod tests {
-    use super::{Arg, IrAction, IrFunction, IrOpcode, TopLevelItem};
-    use crate::compiler::ast::FunctionHeader;
+    use super::{Arg, FunctionHeader, IrAction, IrFunction, IrOpcode, TopLevelItem};
 
     #[test]
     fn value_returns_inner_number() {

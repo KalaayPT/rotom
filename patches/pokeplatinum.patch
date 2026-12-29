@@ -170,10 +170,24 @@ index f63f9dfcd1b59d8871a04253331fcbc1dcf73001..8a2a9f5c89a2a290ec62304a372071af
      PackArchive(build, &encounterOutputs, packdirEncounters, encounterOrderPath, "pl_enc_data");
      PackZukan(build, &zukanInputs);
 diff --git a/tools/dataproc/src/maps/mapproc.c b/tools/dataproc/src/maps/mapproc.c
-index 8257056675c1910d6cd1aea5531a600e9066a987..3f71dfc024fc687707c9517bd20e0d33758933c1 100644
+index 8257056675c1910d6cd1aea5531a600e9066a987..0b490a17aae48cb1b32912843851091a86ad6f8c 100644
 --- a/tools/dataproc/src/maps/mapproc.c
 +++ b/tools/dataproc/src/maps/mapproc.c
-@@ -774,7 +774,7 @@ static void ProcHeader(Entry *entry, bool hasEncounters, bool hasScripts, bool h
+@@ -251,7 +251,12 @@ static u16 ProcScript(dp_node parent)
+     if (label == NULL) return 0;
+ 
+     u16 id;
+-    if (FindScriptLabel(label, &id)) return id;
++    if (FindScriptLabel(label, &id)) {
++        // This runs before rotom and only scans script files for slot numbers, so it can't
++        // resolve constants. For that, rotom would have to run first and list every script's slot.
++        if (id == 0) dp_error(node, "script '%s' needs a plain number as its first slot to be used here, like '#3'", label);
++        return id;
++    }
+ 
+     dp_error(node, "unrecognized script-label '%s'", label);
+     return 0;
+@@ -774,7 +779,7 @@ static void ProcHeader(Entry *entry, bool hasEncounters, bool hasScripts, bool h
      free(encounters);
  }
  
@@ -182,30 +196,32 @@ index 8257056675c1910d6cd1aea5531a600e9066a987..3f71dfc024fc687707c9517bd20e0d33
  
  static void CompileRegex(regex_t *re, const char *pattern)
  {
-@@ -791,6 +791,8 @@ static void SetupScriptEntryPatterns(void)
+@@ -791,6 +796,8 @@ static void SetupScriptEntryPatterns(void)
      CompileRegex(&sScriptEntry,    "^[[:space:]]*ScriptEntry[[:space:]]+([A-Za-z_][A-Za-z0-9_]*)");
      CompileRegex(&sScriptEntryEnd, "^[[:space:]]*ScriptEntryEnd([^A-Za-z0-9_]|$)");
      CompileRegex(&sScriptEntryAny, "^[[:space:]]*ScriptEntry");
 +    CompileRegex(&sRotomEntry,     "^[[:space:]]*script[[:space:]]+([A-Za-z_][A-Za-z0-9_]*)[[:space:]]+"
-+                                   "#[[:space:]]*\\[?[[:space:]]*([0-9]+)([^A-Za-z0-9_]|$)");
++                                   "#[[:space:]]*\\[?[[:space:]]*(([0-9]+)[[:space:]]*[],:-])?");
  }
  
  static void ScanLocalScriptLabels(const char *filename)
-@@ -806,7 +808,21 @@ static void ScanLocalScriptLabels(const char *filename)
+@@ -806,7 +813,23 @@ static void ScanLocalScriptLabels(const char *filename)
          lineNum++;
          line[strcspn(line, "\r\n")] = '\0';
  
 -        regmatch_t match[2];
-+        regmatch_t match[3];
++        regmatch_t match[4];
 +        if (regexec(&sRotomEntry, line, NELEMS(match), match, 0) == 0) {
 +            char  *name  = String_Format("%.*s", (int)(match[1].rm_eo - match[1].rm_so), line + match[1].rm_so);
 +            size_t count = Buffer_Count(&sLocalScriptLabels, dp_symbol);
 +
-+            // A script with several slots is known by its first one.
++            // A script with several slots is known by its first one. 0 means that slot isn't
++            // a plain number, which ProcScript reports if an event uses the script.
++            long slot = match[3].rm_so >= 0 ? atol(line + match[3].rm_so) : 0;
 +            if (count > 0 && strcmp(Buffer_At(&sLocalScriptLabels, dp_symbol, count - 1).name, name) == 0) {
 +                free(name);
 +            } else {
-+                Buffer_Push(&sLocalScriptLabels, dp_symbol, .value = atol(line + match[2].rm_so), .name = name);
++                Buffer_Push(&sLocalScriptLabels, dp_symbol, .value = slot, .name = name);
 +            }
 +
 +            continue;
@@ -214,7 +230,7 @@ index 8257056675c1910d6cd1aea5531a600e9066a987..3f71dfc024fc687707c9517bd20e0d33
          if (regexec(&sScriptEntryEnd, line, 0, NULL, 0) == 0) break;
          if (regexec(&sScriptEntry, line, NELEMS(match), match, 0) == 0) {
              char *name = String_Format("%.*s", (int)(match[1].rm_eo - match[1].rm_so), line + match[1].rm_so);
-@@ -845,6 +861,18 @@ static void ProcEntry(Entry *entry)
+@@ -845,6 +868,18 @@ static void ProcEntry(Entry *entry)
      bool hasInit       = stat(initScriptsFilename, &stbuf) == 0;
      bool hasEvents     = stat(eventsFilename, &stbuf) == 0;
  
@@ -233,7 +249,7 @@ index 8257056675c1910d6cd1aea5531a600e9066a987..3f71dfc024fc687707c9517bd20e0d33
      if (hasEvents) {
          if (hasScripts) ScanLocalScriptLabels(scriptsFilename);
  
-@@ -1132,6 +1160,7 @@ int main(int argc, char **argv)
+@@ -1132,6 +1167,7 @@ int main(int argc, char **argv)
      regfree(&sScriptEntry);
      regfree(&sScriptEntryEnd);
      regfree(&sScriptEntryAny);
@@ -242,14 +258,14 @@ index 8257056675c1910d6cd1aea5531a600e9066a987..3f71dfc024fc687707c9517bd20e0d33
      free(sObjects.data);
      free(sObjectsBase.data);
 diff --git a/tools/scripts/labelscan.py b/tools/scripts/labelscan.py
-index 0711377924304d8f0e81fc213dfb8966f665714c..d3ec7f51955673dcb716957f8e1757f4b4ccdc11 100755
+index 0711377924304d8f0e81fc213dfb8966f665714c..18e0af53c907b81f1b2bd72f6aa7e38221bbc857 100755
 --- a/tools/scripts/labelscan.py
 +++ b/tools/scripts/labelscan.py
 @@ -12,6 +12,7 @@ class Arguments(argparse.Namespace):
  
  
  PATTERN_SCRIPT_ENTRY = re.compile(r"^\s*ScriptEntry\s+(?P<label>\w+)")
-+PATTERN_ROTOM_ENTRY = re.compile(r"^\s*script\s+(?P<label>\w+)\s+#\s*\[?\s*(?P<slot>\d+)\b")
++PATTERN_ROTOM_ENTRY = re.compile(r"^\s*script\s+(?P<label>\w+)\s+#\s*\[?\s*(?P<slot>\d+)\s*[\],:-]")
  PATTERN_SCRIPT_END = re.compile(r"^\s*ScriptEntryEnd\b")
  
  ARGPARSER = argparse.ArgumentParser()

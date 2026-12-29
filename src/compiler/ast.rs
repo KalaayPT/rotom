@@ -1,6 +1,9 @@
 use std::ops::Range;
 
-use super::token::TokenType;
+use super::{
+    diagnostic::{ParseResult, analysis_error},
+    token::TokenType,
+};
 
 #[derive(Debug, Clone)]
 pub struct MatchCase {
@@ -52,19 +55,79 @@ pub struct ScriptFile {
     /// Defaults to 1. Set to 0 for scripts without `ScriptEntryEnd` directive.
     pub jump_table_end_marker_count: u8,
 }
-// helper struct to hold the metadata for ONE alias of a script (to support multiple jumptable
-// entries for one function)
+/// One `script Name #…:` header. A bare label has no slots.
 #[derive(Debug, Clone)]
-pub struct FunctionHeader {
+pub struct ScriptHeader {
     pub name: String,
-    pub id: Option<u32>,
-    pub is_public: bool,
+    pub slots: Vec<SlotRange>,
+}
+
+/// The jump-table slots from `first` to `last`, or only `first`.
+#[derive(Debug, Clone)]
+pub struct SlotRange {
+    pub first: Expression,
+    pub last: Option<Expression>,
+}
+
+impl ScriptHeader {
+    pub fn is_public(&self) -> bool {
+        !self.slots.is_empty()
+    }
+
+    /// The expressions this header's slots are written with.
+    pub fn slot_expressions(&self) -> impl Iterator<Item = &Expression> {
+        self.slots
+            .iter()
+            .flat_map(|range| std::iter::once(&range.first).chain(&range.last))
+    }
+
+    /// List the 1-based slots of this header, using `evaluate` for the numbers
+    /// and constants they are written with.
+    pub fn resolve_slots(
+        &self,
+        evaluate: impl Fn(&Expression) -> ParseResult<i32>,
+    ) -> ParseResult<Vec<u32>> {
+        let resolve = |slot: &Expression| {
+            let value = evaluate(slot)?;
+            // Script IDs are 16-bit, so no slot can be higher.
+            match u16::try_from(value) {
+                Ok(id) if id > 0 => Ok(u32::from(id)),
+                _ => Err(analysis_error(
+                    slot.span.clone(),
+                    format!(
+                        "script slot IDs must be between #1 and #{}, not #{value}",
+                        u16::MAX
+                    ),
+                )),
+            }
+        };
+
+        let mut slots = Vec::new();
+        for range in &self.slots {
+            let first = resolve(&range.first)?;
+            let Some(last_slot) = &range.last else {
+                slots.push(first);
+                continue;
+            };
+            let last = resolve(last_slot)?;
+            if last < first {
+                return Err(analysis_error(
+                    range.first.span.start..last_slot.span.end,
+                    format!(
+                        "Range {first}-{last} is empty: end must be >= start. To subtract instead, use parentheses"
+                    ),
+                ));
+            }
+            slots.extend(first..=last);
+        }
+        Ok(slots)
+    }
 }
 
 #[derive(Debug, Clone)]
 pub enum StatementKind {
     Function {
-        headers: Vec<FunctionHeader>,
+        headers: Vec<ScriptHeader>,
         body: Vec<Statement>,
     },
     Action {

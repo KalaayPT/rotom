@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::autovar::is_autovar_param;
-use crate::compiler::ast::FunctionHeader;
+use crate::compiler::ir::FunctionHeader;
 use crate::compiler::ir::{Arg, IrAction, IrFunction, IrOpcode, TopLevelItem};
 use crate::database::{Command, DatabaseV2, normalize_command_name};
 

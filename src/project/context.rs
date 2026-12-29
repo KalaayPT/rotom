@@ -11,6 +11,7 @@ use xxhash_rust::xxh3::{Xxh3, xxh3_64};
 
 use super::config::{ProjectTypeConfig, RotomConfig};
 use super::error::{IoSnafu, ProjectError, Result};
+use crate::compiler::Analyzer;
 use crate::compiler::ast::StatementKind;
 use crate::database::{ConstantDb, DatabaseV2, GameFamily};
 use crate::{PreparedScript, prepare_script_source};
@@ -110,7 +111,7 @@ impl ProjectContext {
             project_constants.set_message_ids(workspace.shared_message_ids());
         }
         let (global_script_files, global_script_errors, global_script_file_ids_by_path) =
-            index_global_scripts(workspace.as_deref(), &db);
+            index_global_scripts(workspace.as_deref(), &db, &project_constants);
         Self {
             root,
             config,
@@ -215,7 +216,7 @@ impl ProjectContext {
             project_constants.set_message_ids(workspace.shared_message_ids());
         }
         let (global_script_files, global_script_errors, global_script_file_ids_by_path) =
-            index_global_scripts(workspace.as_deref(), &db);
+            index_global_scripts(workspace.as_deref(), &db, &project_constants);
 
         Ok(Self {
             root: root.to_path_buf(),
@@ -479,6 +480,7 @@ fn open_workspace(
 fn index_global_scripts(
     workspace: Option<&Workspace>,
     db: &DatabaseV2,
+    project_constants: &ConstantDb,
 ) -> (
     HashMap<u16, IndexedGlobalScriptFile>,
     HashMap<u16, String>,
@@ -501,7 +503,7 @@ fn index_global_scripts(
         let Some(path) = workspace.script_source_path(file_id) else {
             continue;
         };
-        match index_script_file(&path, workspace, db) {
+        match index_script_file(&path, workspace, db, project_constants) {
             Ok(file) => {
                 paths.insert(path.clone(), file_id);
                 if let Ok(canonical) = std::fs::canonicalize(&path) {
@@ -565,6 +567,7 @@ fn index_script_file(
     path: &Path,
     workspace: &uxie::Workspace,
     db: &DatabaseV2,
+    project_constants: &ConstantDb,
 ) -> std::result::Result<IndexedGlobalScriptFile, String> {
     let source = std::fs::read_to_string(path)
         .map_err(|error| format!("failed to read '{}': {error}", path.display()))?;
@@ -572,25 +575,37 @@ fn index_script_file(
     let extension = path.extension().and_then(|ext| ext.to_str()).unwrap_or("");
     let prepared = prepare_script_source(path, source, Some(workspace), db)
         .map_err(|failure| format!("failed to prepare '{}': {}", path.display(), failure.error))?;
+
+    // Slots can use constants from the script's own headers and aliases. Problems in
+    // those are reported when the script itself is compiled.
+    let mut constants = project_constants.clone();
+    if let Some(script_dir) = path.parent() {
+        let _ = constants.apply_directives(script_dir, &prepared.rotom_source, &prepared.ast.items);
+    }
+    let mut analyzer = Analyzer::with_constants(&constants);
+    analyzer.register_aliases(&prepared.ast);
+
     let mut symbols = Vec::new();
     for item in &prepared.ast.items {
         let StatementKind::Function { headers, .. } = &item.node else {
             continue;
         };
         for header in headers {
-            let Some(slot) = header.id.filter(|_| header.is_public) else {
-                continue;
-            };
-            let span = definition_span(&prepared.source, extension, &header.name, slot)
-                .unwrap_or_else(|| {
-                    item.span.clone().start.min(prepared.source.len())
-                        ..item.span.end.min(prepared.source.len())
+            let slots = analyzer
+                .resolve_slots(header)
+                .map_err(|error| error.to_string())?;
+            for slot in slots {
+                let span = definition_span(&prepared.source, extension, &header.name, slot)
+                    .unwrap_or_else(|| {
+                        item.span.clone().start.min(prepared.source.len())
+                            ..item.span.end.min(prepared.source.len())
+                    });
+                symbols.push(GlobalScriptSymbol {
+                    name: header.name.clone(),
+                    slot,
+                    span,
                 });
-            symbols.push(GlobalScriptSymbol {
-                name: header.name.clone(),
-                slot,
-                span,
-            });
+            }
         }
     }
 
@@ -785,6 +800,21 @@ mod tests {
                 .is_err(),
             "slot 43 is not an entry point of this script"
         );
+    }
+
+    #[test]
+    fn resolves_slots_written_with_aliases() {
+        let (temp, workspace) = workspace_with_source(
+            "alias 3 as LAST\n\nscript Shared #[1-LAST]:\n    End\n\nscript After #[LAST + 1]:\n    End\n",
+        );
+        let project = context_for_workspace(&temp, workspace);
+
+        for (label, expected_id) in [("3", 2002), ("After", 2003)] {
+            let resolved = project
+                .resolve_global_script_ref("CommonScripts", label)
+                .unwrap_or_else(|error| panic!("{label} did not resolve: {error}"));
+            assert_eq!(resolved.script_id, expected_id, "{label}");
+        }
     }
 
     #[test]

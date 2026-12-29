@@ -1,7 +1,7 @@
 use super::{
     ast::{
-        Expression, ExpressionKind, FunctionHeader, MatchCase, MenuConfig, MenuEntry, Precedence,
-        ScriptFile, Spanned, Statement, StatementKind,
+        Expression, ExpressionKind, MatchCase, MenuConfig, MenuEntry, Precedence, ScriptFile,
+        ScriptHeader, SlotRange, Spanned, Statement, StatementKind,
     },
     diagnostic::{CompileError, ParseResult, parse_error},
     lexer::Lexer,
@@ -297,10 +297,9 @@ impl<'a> Parser<'a> {
         let end = self.current_token.span.start;
         Ok(Spanned {
             node: StatementKind::Function {
-                headers: vec![FunctionHeader {
+                headers: vec![ScriptHeader {
                     name,
-                    id: None,
-                    is_public: false,
+                    slots: Vec::new(),
                 }],
                 body,
             },
@@ -326,33 +325,19 @@ impl<'a> Parser<'a> {
             // Require #N or #[list] for script declarations
             self.expect_advance(&TokenType::Hash)?;
 
-            let ids: Vec<u32> = if self.current_token_is(&TokenType::LBracket) {
-                // #[N, M-P, Q, ...] — bracketed list with optional ranges
+            let slots = if self.current_token_is(&TokenType::LBracket) {
+                // #[N, M-P, Q, ...]: a list of slots and ranges
                 self.advance(); // consume '['
-                let mut ids = Vec::new();
+                let mut slots = Vec::new();
                 loop {
-                    let lo_token = self.expect_advance(&TokenType::Num(0))?;
-                    let TokenType::Num(lo) = lo_token.kind else {
-                        unreachable!()
-                    };
-                    let lo = lo as u32;
-                    if self.current_token_is(&TokenType::Minus) {
+                    let first = self.parse_slot()?;
+                    let last = if self.current_token_is(&TokenType::Minus) {
                         self.advance(); // consume '-'
-                        let hi_token = self.expect_advance(&TokenType::Num(0))?;
-                        let TokenType::Num(hi) = hi_token.kind else {
-                            unreachable!()
-                        };
-                        let hi = hi as u32;
-                        if hi < lo {
-                            return Err(parse_error(
-                                lo_token.span,
-                                format!("Range {lo}-{hi} is empty: end must be >= start"),
-                            ));
-                        }
-                        ids.extend(lo..=hi);
+                        Some(self.parse_slot()?)
                     } else {
-                        ids.push(lo);
-                    }
+                        None
+                    };
+                    slots.push(SlotRange { first, last });
                     if self.current_token_is(&TokenType::Comma) {
                         self.advance(); // consume ','
                     } else {
@@ -360,25 +345,25 @@ impl<'a> Parser<'a> {
                     }
                 }
                 self.expect_advance(&TokenType::RBracket)?;
-                ids
+                slots
             } else {
-                let id_token = self.expect_advance(&TokenType::Num(0))?;
-                let TokenType::Num(num) = id_token.kind else {
+                let token = self.expect_advance(&TokenType::Num(0))?;
+                let TokenType::Num(slot) = token.kind else {
                     unreachable!()
                 };
-                vec![num as u32]
+                vec![SlotRange {
+                    first: Spanned {
+                        node: ExpressionKind::Number(slot),
+                        span: token.span,
+                    },
+                    last: None,
+                }]
             };
 
             // Require colon after header
             self.expect_advance(&TokenType::Colon)?;
 
-            for id in ids {
-                headers.push(FunctionHeader {
-                    name: name.clone(),
-                    id: Some(id),
-                    is_public: true,
-                });
-            }
+            headers.push(ScriptHeader { name, slots });
 
             // Skip newlines between stacked headers
             while self.current_token_is(&TokenType::Newline) {
@@ -928,6 +913,16 @@ impl<'a> Parser<'a> {
         }
         Ok(left)
     }
+    /// Parse a slot number or the constant expression that stands for one.
+    ///
+    /// `-` separates the two ends of a range, so subtraction needs parentheses.
+    fn parse_slot(&mut self) -> ParseResult<Expression> {
+        let mut slot = self.parse_expression(Precedence::Sum)?;
+        while self.current_token_is(&TokenType::Plus) {
+            slot = self.parse_infix(slot)?;
+        }
+        Ok(slot)
+    }
     /// Parse one prefix expression, including anonymous `action(...)` blocks.
     fn parse_prefix(&mut self) -> ParseResult<Expression> {
         let start = self.current_token.span.start;
@@ -1176,6 +1171,15 @@ mod tests {
     use crate::compiler::ast::ExpressionKind;
     use crate::compiler::token::TokenType;
 
+    fn slots(header: &ScriptHeader) -> Vec<u32> {
+        header
+            .resolve_slots(|slot| match slot.node {
+                ExpressionKind::Number(id) => Ok(id),
+                _ => panic!("expected a plain slot number, found {:?}", slot.node),
+            })
+            .unwrap()
+    }
+
     #[test]
     fn test_parser_initialization() {
         let source = "script TestFunc #1:\nEnd";
@@ -1261,8 +1265,8 @@ mod tests {
             StatementKind::Function { headers, body } => {
                 assert_eq!(headers.len(), 1);
                 assert_eq!(headers[0].name, "TestFunc");
-                assert_eq!(headers[0].id, Some(1));
-                assert!(headers[0].is_public);
+                assert_eq!(slots(&headers[0]), [1]);
+                assert!(headers[0].is_public());
                 assert_eq!(body.len(), 1);
             }
             _ => panic!("Expected script statement"),
@@ -1291,8 +1295,8 @@ script TestFunc #2:
         match &functions[0].node {
             StatementKind::Function { headers, body } => {
                 assert_eq!(headers.len(), 2);
-                assert_eq!(headers[0].id, Some(1));
-                assert_eq!(headers[1].id, Some(2));
+                assert_eq!(slots(&headers[0]), [1]);
+                assert_eq!(slots(&headers[1]), [2]);
                 assert_eq!(headers[0].name, "TestFunc");
                 assert_eq!(headers[1].name, "TestFunc");
                 assert_eq!(body.len(), 1); // Just "End"
@@ -1368,8 +1372,7 @@ script TestFunc #2:
             StatementKind::Function { headers, .. } => {
                 assert_eq!(headers.len(), 1);
                 assert_eq!(headers[0].name, "MyLabel");
-                assert_eq!(headers[0].id, None);
-                assert!(!headers[0].is_public);
+                assert!(!headers[0].is_public());
             }
             _ => panic!("Expected script statement"),
         }
@@ -1392,7 +1395,7 @@ script TestFunc #2:
         match &functions[0].node {
             StatementKind::Function { headers, .. } => {
                 assert_eq!(headers[0].name, "Main");
-                assert!(headers[0].is_public);
+                assert!(headers[0].is_public());
             }
             _ => panic!("Expected script"),
         }
@@ -1401,7 +1404,7 @@ script TestFunc #2:
         match &functions[1].node {
             StatementKind::Function { headers, .. } => {
                 assert_eq!(headers[0].name, "SecondLabel");
-                assert!(!headers[0].is_public);
+                assert!(!headers[0].is_public());
             }
             _ => panic!("Expected script"),
         }

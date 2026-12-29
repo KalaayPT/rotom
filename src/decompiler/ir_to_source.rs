@@ -319,7 +319,7 @@ fn levelscript_to_source(ls: &LevelScript) -> String {
 mod tests {
     use super::*;
     use crate::ProjectContext;
-    use crate::compiler::ast::FunctionHeader;
+    use crate::compiler::ir::FunctionHeader;
     use crate::compiler::ir::IrFunction;
     use crate::database::{ConstantDb, DatabaseV2};
     use crate::decompiler::LevelScriptHeaderEntry;

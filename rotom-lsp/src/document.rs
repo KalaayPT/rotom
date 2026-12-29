@@ -2,6 +2,7 @@ use dashmap::DashMap;
 use tower_lsp::lsp_types::{DocumentSymbol, SymbolKind, TextDocumentContentChangeEvent, Url};
 
 use rotom::compiler::{
+    Analyzer,
     ast::StatementKind,
     sourcemap::{Position, SourceMap},
 };
@@ -81,19 +82,27 @@ pub fn compute_document_symbols(source: &str) -> Vec<DocumentSymbol> {
     let mut actions = Vec::new();
 
     let map = SourceMap::new(source);
+    let mut analyzer = Analyzer::new();
+    analyzer.register_aliases(&file);
 
     for item in &file.items {
         match &item.node {
             StatementKind::Function { headers, .. } => {
                 for header in headers {
-                    // One header per claimed jump-table slot, so `#N` identifies this
-                    // symbol even when several headers share one body.
-                    let mut symbol = make_symbol(&header.name, SymbolKind::FUNCTION, &item.span, &map);
-                    symbol.detail = header.id.map(|id| format!("#{id}"));
-                    if header.is_public {
-                        scripts.push(symbol);
-                    } else {
+                    let symbol = make_symbol(&header.name, SymbolKind::FUNCTION, &item.span, &map);
+                    if !header.is_public() {
                         labels.push(symbol);
+                        continue;
+                    }
+                    // One symbol per claimed jump-table slot, so `#N` identifies it even
+                    // when several headers share one body. Project constants aren't known
+                    // here, so a script that uses them for its slots gets one without `#N`.
+                    match analyzer.resolve_slots(header) {
+                        Ok(slots) => scripts.extend(slots.into_iter().map(|id| DocumentSymbol {
+                            detail: Some(format!("#{id}")),
+                            ..symbol.clone()
+                        })),
+                        Err(_) => scripts.push(symbol),
                     }
                 }
             }
@@ -239,7 +248,9 @@ Helper:
     #[test]
     fn document_symbols_expose_jump_table_slots_as_detail() {
         let symbols = compute_document_symbols(
-            r#"script SlotOne #1:
+            r#"alias 12 as LAST
+
+script SlotOne #1:
     End
 
 script StackedA #5:
@@ -247,6 +258,12 @@ script StackedB #6:
     End
 
 script Ranged #[3, 8-10]:
+    End
+
+script Aliased #[11-LAST]:
+    End
+
+script Constant #[1-MAX_TRAINERS]:
     End
 
 Helper:
@@ -277,6 +294,9 @@ action Walk:
                 ("Ranged", Some("#8")),
                 ("Ranged", Some("#9")),
                 ("Ranged", Some("#10")),
+                ("Aliased", Some("#11")),
+                ("Aliased", Some("#12")),
+                ("Constant", None),
             ]
         );
 

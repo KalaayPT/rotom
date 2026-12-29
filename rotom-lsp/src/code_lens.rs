@@ -5,7 +5,7 @@ use tower_lsp::lsp_types::{CodeLens, Command, Location, Position, Range, Url};
 
 use rotom::ProjectContext;
 use rotom::compiler::{
-    ast::{ExpressionKind, Statement, StatementKind},
+    ast::{ExpressionKind, ScriptHeader, Statement, StatementKind},
     sourcemap::SourceMap,
 };
 use rotom::database::{DatabaseV2, ParamType};
@@ -271,7 +271,13 @@ fn count_refs(
                     count_alias_refs_in_expr(cancel, uri, map, refs, aliases);
                 }
             }
-            StatementKind::Function { body, .. } | StatementKind::Action { body, .. } => {
+            StatementKind::Function { headers, body } => {
+                for slot in headers.iter().flat_map(ScriptHeader::slot_expressions) {
+                    count_alias_refs_in_expr(slot, uri, map, refs, aliases);
+                }
+                count_refs(body, uri, map, refs, db, aliases);
+            }
+            StatementKind::Action { body, .. } => {
                 count_refs(body, uri, map, refs, db, aliases);
             }
             StatementKind::WhileStatement { condition, body } => {
@@ -428,7 +434,7 @@ fn emit_lenses(
                 for header in headers {
                     if seen.insert(header.name.as_str()) {
                         let mut locations = refs.get(&header.name).cloned().unwrap_or_default();
-                        if header.is_public
+                        if header.is_public()
                             && let Some(external) =
                                 global_refs.and_then(|refs| refs.get(&header.name))
                         {

@@ -60,9 +60,32 @@ impl std::fmt::Display for TranspileError {
 
 impl std::error::Error for TranspileError {}
 
+/// The headers pokeplatinum's build writes with one `ScriptEntry` per trainer or hidden
+/// item, and the slots each of their scripts fills.
+///
+/// Converted scripts use the constants these lists are sized by, so they keep growing
+/// with the data like the generated headers do.
+const GENERATED_SCRIPT_ENTRIES: [(&str, &[(&str, &str)]); 2] = [
+    (
+        "#include \"res/trainers/trainer_scripts.h\"",
+        &[
+            ("Battles_Trainer", "[1-MAX_TRAINERS]"),
+            ("Battles_ApproachingTrainer", "[MAX_TRAINERS + 1]"),
+        ],
+    ),
+    (
+        "#include \"res/items/hidden_item_scripts.h\"",
+        &[(
+            "HiddenItems_Item",
+            "[1-(HIDDEN_ITEM_FLAGS_END - HIDDEN_ITEM_FLAGS_START + 1)]",
+        )],
+    ),
+];
+
 #[derive(Debug, Default)]
 struct PrepassData {
-    function_to_slots: HashMap<String, Vec<usize>>,
+    /// The slots of each public script, as written after `#` in its headers.
+    function_to_slots: HashMap<String, Vec<String>>,
     movement_labels: HashSet<String>,
 }
 
@@ -86,6 +109,8 @@ enum BodyLine<'a> {
     Empty,
     SkipPreprocessor,
     PreserveInclude(&'a str),
+    /// An include that holds the script entries, as (script, slots) pairs.
+    GeneratedScriptEntries(&'static [(&'static str, &'static str)]),
     TranslateDefine {
         name: &'a str,
         value: &'a str,
@@ -112,6 +137,13 @@ struct RenderState {
     seen_labels: HashSet<String>,
     last_emitted_endmovement: bool,
     synthetic_unused_end_counter: usize,
+}
+
+impl RenderState {
+    fn end_script_entries(&mut self) {
+        self.seen_script_entry_end = true;
+        self.jump_table_end_marker_count = self.jump_table_end_marker_count.saturating_add(1);
+    }
 }
 
 /// Parses `asm/macros/scrcmd.inc` from `decomp_root` and returns a map from command name to
@@ -177,13 +209,6 @@ pub fn transpile(
     db: Option<&crate::database::DatabaseV2>,
     decomp_root: Option<&Path>,
 ) -> Result<TranspileResult, TranspileError> {
-    let expanded;
-    let input = if let Some(root) = decomp_root {
-        expanded = preexpand_generated_includes(input, root);
-        &expanded as &str
-    } else {
-        input
-    };
     let macro_optional = decomp_root.map_or_else(HashMap::new, parse_macro_optional_param_indices);
     let prepass = collect_prepass_data(input, db);
     render_transpile_body(input, &prepass, db, &macro_optional)
@@ -214,6 +239,7 @@ fn render_transpile_body(
                 output.push_str(include_line);
                 output.push('\n');
             }
+            BodyLine::GeneratedScriptEntries(_) => state.end_script_entries(),
             BodyLine::TranslateDefine { name, value } => {
                 let _ = writeln!(output, "alias {} as {}", value, name);
             }
@@ -288,11 +314,10 @@ fn render_label_line(
 
     if let Some(slots) = prepass.function_to_slots.get(label_name) {
         // Public script (in jump table): emit header for each slot.
-        // Jump table indices are 0-based; source slot IDs are 1-based.
         // The colon precedes the comment: a trailing `//` comment would
         // otherwise swallow it during lexing.
         for slot in slots {
-            let _ = write!(output, "script {} #{}:", label_name, slot + 1);
+            let _ = write!(output, "script {} #{}:", label_name, slot);
             append_inline_comment(output, inline_comment);
             output.push('\n');
         }
@@ -402,6 +427,12 @@ fn preprocess_body_line(raw_trimmed: &str) -> BodyLine<'_> {
     }
 
     if raw_trimmed.starts_with("#include") {
+        if let Some((_, entries)) = GENERATED_SCRIPT_ENTRIES
+            .iter()
+            .find(|(include, _)| *include == raw_trimmed)
+        {
+            return BodyLine::GeneratedScriptEntries(entries);
+        }
         return BodyLine::PreserveInclude(raw_trimmed);
     }
 
@@ -510,8 +541,7 @@ fn skip_or_handle_structural_line(
     match classify_structural_line(statement) {
         StructuralLine::ScriptEntry(_) | StructuralLine::AssemblerDirective => Ok(true),
         StructuralLine::ScriptEntryEnd => {
-            state.seen_script_entry_end = true;
-            state.jump_table_end_marker_count = state.jump_table_end_marker_count.saturating_add(1);
+            state.end_script_entries();
             Ok(true)
         }
         StructuralLine::Label(label_name) => {
@@ -621,7 +651,7 @@ fn collect_prepass_data(input: &str, db: Option<&crate::database::DatabaseV2>) -
         collect_jump_table_and_movement_labels(&lines, &movement_commands);
 
     PrepassData {
-        function_to_slots: build_function_slot_map(&jump_table),
+        function_to_slots: build_function_slot_map(&lines, &jump_table),
         movement_labels,
     }
 }
@@ -651,6 +681,7 @@ fn collect_jump_table_and_movement_labels(
             BodyLine::Empty
             | BodyLine::SkipPreprocessor
             | BodyLine::PreserveInclude(_)
+            | BodyLine::GeneratedScriptEntries(_)
             | BodyLine::TranslateDefine { .. }
             | BodyLine::ErrorFunctionMacro(_)
             | BodyLine::FullComment(_) => continue,
@@ -706,14 +737,25 @@ fn collect_jump_table_and_movement_labels(
     (jump_table, movement_labels)
 }
 
-fn build_function_slot_map(jump_table: &[String]) -> HashMap<String, Vec<usize>> {
+fn build_function_slot_map(lines: &[&str], jump_table: &[String]) -> HashMap<String, Vec<String>> {
     // A script can appear multiple times in ScriptEntry; preserve all slots.
-    let mut function_to_slots: HashMap<String, Vec<usize>> = HashMap::new();
-    for (slot_idx, name) in jump_table.iter().enumerate() {
+    let mut function_to_slots: HashMap<String, Vec<String>> = HashMap::new();
+    let mut add_slot = |name: &str, slot: String| {
         function_to_slots
-            .entry(name.clone())
+            .entry(name.to_string())
             .or_default()
-            .push(slot_idx);
+            .push(slot);
+    };
+    for (slot_idx, name) in jump_table.iter().enumerate() {
+        // Jump table indices are 0-based; source slot IDs are 1-based.
+        add_slot(name, (slot_idx + 1).to_string());
+    }
+    for line in lines {
+        if let BodyLine::GeneratedScriptEntries(entries) = preprocess_body_line(line.trim()) {
+            for (name, slots) in entries {
+                add_slot(name, (*slots).to_string());
+            }
+        }
     }
     function_to_slots
 }
@@ -933,148 +975,6 @@ fn reorder_decomp_args_to_binary(
     final_args.join(", ")
 }
 
-/// Pre-expand build-generated `#include` directives before the main transpile
-/// pass so that the resulting `ScriptEntry` calls go through the normal
-/// prepass and get converted to rotom jump-table format.
-///
-/// Two includes are handled, mirroring the C generator tools exactly:
-///
-/// `res/trainers/trainer_scripts.h` (`trainerproc`):
-///   N × `ScriptEntry Battles_Trainer` (one per trainer JSON),
-///   then `ScriptEntry Battles_ApproachingTrainer`, then `ScriptEntryEnd`.
-///
-/// `res/items/hidden_item_scripts.h` (`itemproc`):
-///   (maxScriptID + 1) × `ScriptEntry HiddenItems_Item` derived from the
-///   `script` field of `gHiddenItems` in `include/data/field/hidden_items.h`,
-///   then `ScriptEntryEnd`.
-fn preexpand_generated_includes(input: &str, decomp_root: &Path) -> String {
-    if !input.contains("res/trainers/trainer_scripts.h")
-        && !input.contains("res/items/hidden_item_scripts.h")
-    {
-        return input.to_owned();
-    }
-
-    let mut out = String::with_capacity(input.len() + 4096);
-    for line in input.lines() {
-        let trimmed = line.trim();
-        if let Some(replacement) = expand_one_generated_include(trimmed, decomp_root) {
-            out.push_str(&replacement);
-        } else {
-            out.push_str(line);
-            out.push('\n');
-        }
-    }
-    out
-}
-
-fn expand_one_generated_include(include_line: &str, decomp_root: &Path) -> Option<String> {
-    let path = include_line
-        .strip_prefix("#include \"")?
-        .strip_suffix('"')?;
-
-    match path {
-        "res/trainers/trainer_scripts.h" => {
-            let trainer_count = std::fs::read_dir(decomp_root.join("res/trainers/data"))
-                .ok()?
-                .filter_map(std::result::Result::ok)
-                .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("json"))
-                .count();
-            if trainer_count == 0 {
-                return None;
-            }
-            let mut out = String::new();
-            for _ in 0..trainer_count {
-                out.push_str("    ScriptEntry Battles_Trainer\n");
-            }
-            out.push_str("    ScriptEntry Battles_ApproachingTrainer\n");
-            out.push_str("    ScriptEntryEnd\n");
-            Some(out)
-        }
-        "res/items/hidden_item_scripts.h" => {
-            let header =
-                std::fs::read_to_string(decomp_root.join("include/data/field/hidden_items.h"))
-                    .ok()?;
-            let flag_values = std::fs::read_to_string(decomp_root.join("generated/vars_flags.txt"))
-                .ok()
-                .and_then(|text| eval_sequential_flags(&text));
-            let start = flag_values
-                .as_ref()
-                .and_then(|values| values.get("HIDDEN_ITEM_FLAGS_START"))
-                .copied();
-            let max_id = header
-                .lines()
-                .filter_map(|line| {
-                    let line = line.trim();
-                    if !line.starts_with("HIDDEN_ITEM_ENTRY(") {
-                        return None;
-                    }
-                    // Format: HIDDEN_ITEM_ENTRY(item, qty, range, script),
-                    // rfind ')' then rfind ',' before it to get the script field.
-                    let close = line.rfind(')')?;
-                    let before_close = &line[..close];
-                    let last_comma = before_close.rfind(',')?;
-                    let script = before_close[last_comma + 1..].trim();
-                    // Raw id in older revisions; flag name evaluated like
-                    // itemproc (`flag - HIDDEN_ITEM_FLAGS_START`) in current ones.
-                    if let Ok(id) = script.parse::<usize>() {
-                        return Some(id);
-                    }
-                    let flag = flag_values.as_ref()?.get(script)?;
-                    usize::try_from(flag - start?).ok()
-                })
-                .max()?;
-            let mut out = String::new();
-            for _ in 0..=max_id {
-                out.push_str("    ScriptEntry HiddenItems_Item\n");
-            }
-            out.push_str("    ScriptEntryEnd\n");
-            Some(out)
-        }
-        _ => None,
-    }
-}
-
-/// Evaluate `generated/vars_flags.txt`-style sequential definitions.
-///
-/// A bare `NAME` continues from the previous value + 1 (starting at 0); a
-/// `NAME = EXPR` line pins a value where EXPR is a decimal/hex number or a
-/// previously defined name. Returns `None` on any unrecognized line or
-/// forward reference — callers treat that as "cannot mirror the generator"
-/// and keep their previous behavior.
-fn eval_sequential_flags(text: &str) -> Option<HashMap<String, i64>> {
-    let mut values = HashMap::new();
-    let mut current: i64 = -1;
-    for raw_line in text.lines() {
-        let line = raw_line.trim();
-        if line.is_empty() || line.starts_with("//") || line.starts_with('#') {
-            continue;
-        }
-        if let Some((name, expr)) = line.split_once('=') {
-            let value = parse_flag_expr(expr.trim(), &values)?;
-            values.insert(name.trim().to_string(), value);
-            current = value;
-        } else {
-            if line.contains(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
-                return None;
-            }
-            current += 1;
-            values.insert(line.to_string(), current);
-        }
-    }
-    Some(values)
-}
-
-/// Evaluate one `NAME = EXPR` right-hand side: a number or a previous name.
-fn parse_flag_expr(expr: &str, values: &HashMap<String, i64>) -> Option<i64> {
-    if let Some(hex) = expr.strip_prefix("0x").or_else(|| expr.strip_prefix("0X")) {
-        i64::from_str_radix(hex, 16).ok()
-    } else if let Ok(number) = expr.parse::<i64>() {
-        Some(number)
-    } else {
-        values.get(expr).copied()
-    }
-}
-
 fn lookahead_for_end_movement(lines: &[&str], start_idx: usize) -> bool {
     const MAX_LOOKAHEAD: usize = 32;
 
@@ -1127,7 +1027,10 @@ Main:
 ";
 
         let prepass = collect_prepass_data(input, None);
-        assert_eq!(prepass.function_to_slots.get("Main"), Some(&vec![0, 1]));
+        assert_eq!(
+            prepass.function_to_slots.get("Main"),
+            Some(&vec!["1".to_string(), "2".to_string()])
+        );
     }
 
     #[test]
@@ -1825,61 +1728,6 @@ Test:
                 .contains("    ChooseTwoCustomMessageWords 0, VAR_RESULT, VAR_0x8000, VAR_0x8001"),
             "two custom message words argument order should be preserved"
         );
-    }
-
-    #[test]
-    fn eval_sequential_flags_tracks_bare_and_aliased_values() {
-        let values =
-            eval_sequential_flags("FLAG_A\nFLAG_B\nFLAG_C = FLAG_A\nFLAG_D = 0x10\nFLAG_E\n")
-                .expect("plain definitions should evaluate");
-
-        assert_eq!(values["FLAG_A"], 0);
-        assert_eq!(values["FLAG_B"], 1);
-        assert_eq!(values["FLAG_C"], 0);
-        assert_eq!(values["FLAG_D"], 16);
-        assert_eq!(values["FLAG_E"], 17);
-    }
-
-    #[test]
-    fn eval_sequential_flags_rejects_forward_references_and_garbage() {
-        assert!(
-            eval_sequential_flags("FLAG_A = FLAG_B\nFLAG_B\n").is_none(),
-            "forward references cannot be resolved in one pass"
-        );
-        assert!(
-            eval_sequential_flags("FLAG_A = FLAG_B + 1\n").is_none(),
-            "arithmetic is out of scope for the sequential format"
-        );
-    }
-
-    /// `HIDDEN_ITEM_ENTRY` script fields are flag names in current revisions;
-    /// the expansion must evaluate them like itemproc (`flag - START`).
-    #[test]
-    fn preexpand_hidden_item_scripts_resolves_flag_script_fields() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        let write = |rel: &str, content: &str| {
-            let path = root.join(rel);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, content).unwrap();
-        };
-        write(
-            "include/data/field/hidden_items.h",
-            "HIDDEN_ITEM_ENTRY(ITEM_A, 1, 2, FLAG_X),\n\
-             HIDDEN_ITEM_ENTRY(ITEM_B, 1, 0, FLAG_Y),\n\
-             HIDDEN_ITEM_ENTRY(ITEM_C, 1, 0, 7),\n",
-        );
-        write(
-            "generated/vars_flags.txt",
-            "HIDDEN_ITEM_FLAGS_START\nFLAG_X = HIDDEN_ITEM_FLAGS_START\nFLAG_Y\n",
-        );
-
-        let input = "#include \"res/items/hidden_item_scripts.h\"\n";
-        let output = preexpand_generated_includes(input, root);
-
-        // FLAG_X = START + 0, FLAG_Y = START + 1, raw 7: max is 7.
-        assert_eq!(output.matches("ScriptEntry HiddenItems_Item").count(), 8);
-        assert!(output.contains("ScriptEntryEnd"));
     }
 
     /// Decomp macros omit leading dummy params that are hardcoded in the macro

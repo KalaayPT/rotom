@@ -115,6 +115,21 @@ script Handler #[5, 10-15]:
 
 `#[N]` with a single value is equivalent to `#N`.
 
+Slots in a list can also be constants, so the list grows with the project's data:
+
+```rotom
+// One slot per trainer, and one more after them
+script Battles_Trainer #[1-MAX_TRAINERS]:
+    End
+
+script Battles_ApproachingTrainer #[MAX_TRAINERS + 1]:
+    End
+```
+
+`-` separates the ends of a range, so subtraction needs parentheses: `#[1-(LAST - FIRST + 1)]`.
+
+In pokeplatinum, `events.json` can only name scripts whose first slot is a plain number.
+
 ### 2.2 Labels
 
 Labels are code blocks that are not in the jump table. They are used for:

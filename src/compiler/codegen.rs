@@ -348,7 +348,7 @@ impl<'a> Emitter<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::compiler::ast::FunctionHeader;
+    use crate::compiler::ir::FunctionHeader;
     use crate::compiler::ir::{IrAction, IrFunction, IrOpcode, TopLevelItem};
     use crate::database::DatabaseV2;
 

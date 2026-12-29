@@ -7,15 +7,15 @@ use crate::database::{
 
 use super::{
     ast::{
-        Expression, ExpressionKind, MenuConfig, MenuEntry, ScriptFile, Statement, StatementKind,
-        format_string_segments,
+        Expression, ExpressionKind, MenuConfig, MenuEntry, ScriptFile, ScriptHeader, Statement,
+        StatementKind, format_string_segments,
     },
     diagnostic::{CompileError, CompileWarning, ParseResult, analysis_error},
 };
 
 #[derive(Debug, Clone)]
 pub enum SymbolType {
-    Function(Option<u32>),
+    Function,
     Action,
     Label,
     Variable(i32),
@@ -79,7 +79,7 @@ impl SymbolTable {
     ) -> ParseResult<()> {
         if matches!(
             self.resolve(&name),
-            Some(SymbolType::Function(_) | SymbolType::Action | SymbolType::Label)
+            Some(SymbolType::Function | SymbolType::Action | SymbolType::Label)
         ) {
             return Err(analysis_error(
                 span,
@@ -214,29 +214,39 @@ impl<'a> Analyzer<'a> {
                 _ => {}
             }
         }
-        self.check_slot_continuity(file);
+        self.check_slots(file)?;
         self.collect_alias_references(file);
         self.warn_unused_aliases();
         Ok(())
     }
 
-    fn check_slot_continuity(&mut self, file: &ScriptFile) {
+    /// Register only the file's aliases, for resolving slots without analyzing the file.
+    ///
+    /// Aliases that don't resolve are left out; analyzing the file reports them.
+    pub fn register_aliases(&mut self, file: &ScriptFile) {
+        for alias in &file.aliases {
+            let _ = self.register_alias(alias);
+        }
+    }
+
+    /// List a header's slots, using the constants and aliases known so far.
+    pub fn resolve_slots(&self, header: &ScriptHeader) -> ParseResult<Vec<u32>> {
+        header.resolve_slots(|slot| self.resolve_expression_to_int(slot))
+    }
+
+    /// Check that every slot resolves, and warn about the slots no script fills.
+    fn check_slots(&mut self, file: &ScriptFile) -> ParseResult<()> {
         // Collect (1-based slot id, function span) for every public header.
-        let mut slots: Vec<(u32, std::ops::Range<usize>)> = file
-            .items
-            .iter()
-            .filter_map(|item| match &item.node {
-                StatementKind::Function { headers, .. } => Some(
-                    headers
-                        .iter()
-                        .filter(|h| h.is_public)
-                        .filter_map(|h| h.id.map(|id| (id, item.span.clone())))
-                        .collect::<Vec<_>>(),
-                ),
-                _ => None,
-            })
-            .flatten()
-            .collect();
+        let mut slots: Vec<(u32, std::ops::Range<usize>)> = Vec::new();
+        for item in &file.items {
+            let StatementKind::Function { headers, .. } = &item.node else {
+                continue;
+            };
+            for header in headers {
+                let resolved = self.resolve_slots(header)?;
+                slots.extend(resolved.into_iter().map(|id| (id, item.span.clone())));
+            }
+        }
 
         slots.sort_by_key(|(id, _)| *id);
         slots.dedup_by_key(|(id, _)| *id);
@@ -251,6 +261,7 @@ impl<'a> Analyzer<'a> {
                 });
             }
         }
+        Ok(())
     }
 
     fn register_alias(&mut self, stmt: &Statement) -> ParseResult<()> {
@@ -284,6 +295,11 @@ impl<'a> Analyzer<'a> {
             definition.referenced = false;
         }
         for item in &file.items {
+            if let StatementKind::Function { headers, .. } = &item.node {
+                for slot in headers.iter().flat_map(ScriptHeader::slot_expressions) {
+                    self.collect_alias_references_in_expression(slot);
+                }
+            }
             self.collect_alias_references_in_statement(item);
         }
     }
@@ -442,18 +458,12 @@ impl<'a> Analyzer<'a> {
                 std::collections::HashSet::new();
 
             for header in headers {
-                if header.id == Some(0) {
-                    return Err(analysis_error(
-                        func.span.clone(),
-                        "script slot IDs must start at #1, not #0",
-                    ));
-                }
                 // Only define the script name once (even if it has multiple headers)
                 if !registered_names.contains(&header.name) {
                     registered_names.insert(header.name.clone());
                     self.symbols.define_global(
                         header.name.clone(),
-                        SymbolType::Function(header.id),
+                        SymbolType::Function,
                         func.span.clone(),
                     )?;
                 }
@@ -957,7 +967,11 @@ impl<'a> Analyzer<'a> {
                 Some(SymbolType::Constant(val) | SymbolType::Variable(val)) => Ok(val),
                 _ => Err(analysis_error(
                     expr.span.clone(),
-                    format!("Could not resolve '{}' to an integer expression", name),
+                    format!(
+                        "Could not resolve '{}' to an integer expression{}",
+                        name,
+                        self.missing_include_hint()
+                    ),
                 )),
             },
             ExpressionKind::Prefix { operator, id } => {
@@ -1262,7 +1276,7 @@ impl<'a> Analyzer<'a> {
         };
 
         match self.resolve_symbol(name) {
-            Some(SymbolType::Function(_) | SymbolType::Action | SymbolType::Label) => Ok(()),
+            Some(SymbolType::Function | SymbolType::Action | SymbolType::Label) => Ok(()),
             Some(_) => Err(analysis_error(
                 expr.span.clone(),
                 format!("Jump target '{}' is not a label, function, or action", name),
@@ -1464,7 +1478,7 @@ impl<'a> Analyzer<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::compiler::ast::{ExpressionKind, FunctionHeader, StatementKind};
+    use crate::compiler::ast::{ExpressionKind, ScriptHeader, StatementKind};
     use crate::database::{CommandType, DatabaseMeta, Variant};
     use std::collections::HashMap;
 
@@ -2204,10 +2218,9 @@ script TestFunc #1:
         let mut analyzer = Analyzer::new();
         let func_stmt = Statement {
             node: StatementKind::Function {
-                headers: vec![FunctionHeader {
+                headers: vec![ScriptHeader {
                     name: "my_function".to_string(),
-                    id: Some(42),
-                    is_public: true,
+                    slots: Vec::new(),
                 }],
                 body: vec![],
             },
@@ -2217,7 +2230,7 @@ script TestFunc #1:
             .register_function_names(&func_stmt)
             .expect("Failed to register script name");
         match analyzer.symbols.resolve("my_function") {
-            Some(SymbolType::Function(id)) => assert_eq!(*id, Some(42)),
+            Some(SymbolType::Function) => {}
             _ => panic!("Function name not found in symbol table"),
         }
     }

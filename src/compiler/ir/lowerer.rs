@@ -16,15 +16,15 @@ use crate::ProjectContext;
 use crate::autovar::{VAR_RESULT, autovar_call_parts, autovar_param_index};
 use crate::compiler::analysis::{SymbolTable, SymbolType};
 use crate::compiler::ast::{
-    Expression, ExpressionKind, MatchCase, MenuConfig, MenuEntry, ScriptFile, Statement,
-    StatementKind, format_string_segments,
+    Expression, ExpressionKind, MatchCase, MenuConfig, MenuEntry, ScriptFile, ScriptHeader,
+    Statement, StatementKind, format_string_segments,
 };
 use crate::compiler::diagnostic::{ParseResult, lowering_error, lowering_error_at};
 use crate::compiler::token::TokenType;
 use crate::compiler::{Lexer, Parser};
 use crate::database::{Command, ComparisonOperator, DatabaseV2, ParamDef, ResolvedCommandShape};
 
-use super::{Arg, IrAction, IrFunction, IrOpcode, OperandType, TopLevelItem};
+use super::{Arg, FunctionHeader, IrAction, IrFunction, IrOpcode, OperandType, TopLevelItem};
 
 /// Maximum depth for macro expansion to prevent infinite recursion
 const MAX_MACRO_DEPTH: usize = 10;
@@ -141,7 +141,7 @@ impl<'a> Lowerer<'a> {
                 StatementKind::Function { headers, body } => {
                     let instructions = self.lower_function(body)?;
                     items.push(TopLevelItem::Function(IrFunction {
-                        headers: headers.clone(),
+                        headers: self.lower_headers(headers)?,
                         instructions,
                     }));
                 }
@@ -157,6 +157,28 @@ impl<'a> Lowerer<'a> {
         }
         items.extend(self.inline_actions.drain(..).map(TopLevelItem::Action));
         Ok(items)
+    }
+
+    /// Split headers into one entry per jump-table slot, or one for a bare label.
+    fn lower_headers(&self, headers: &[ScriptHeader]) -> ParseResult<Vec<FunctionHeader>> {
+        let mut lowered = Vec::new();
+        for header in headers {
+            let slots =
+                header.resolve_slots(|slot| self.resolve_arg(slot)?.value("a script slot"))?;
+            let mut push = |id| {
+                lowered.push(FunctionHeader {
+                    name: header.name.clone(),
+                    id,
+                    is_public: header.is_public(),
+                });
+            };
+            if slots.is_empty() {
+                push(None);
+            } else {
+                slots.into_iter().map(Some).for_each(push);
+            }
+        }
+        Ok(lowered)
     }
 
     pub fn lower_function(&mut self, body: &[Statement]) -> ParseResult<Vec<IrOpcode>> {
@@ -1615,7 +1637,7 @@ impl<'a> Lowerer<'a> {
                     Some(SymbolType::Variable(id) | SymbolType::Constant(id)) => {
                         return Ok(Arg::Value(*id));
                     }
-                    Some(SymbolType::Function(_) | SymbolType::Label | SymbolType::Action) => {
+                    Some(SymbolType::Function | SymbolType::Label | SymbolType::Action) => {
                         return Ok(Arg::Pointer(name.clone()));
                     }
                     None => {}
