@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0](https://github.com/KalaayPT/rotom/compare/v0.9.0...v0.10.0) - 2026-12-30
+
+### Added
+
+- *(lsp)* show message text previews in inlay hints
+- [**breaking**] support pokeheartgold's meson build and JSON texts, drop .gmm
+
+### Fixed
+
+- *(lsp)* find the texts of named messages, menu builders and second menu texts
+- *(lsp)* show new message texts after a text archive is saved
+- use the text archive a menu was started with for its entries
+- *(lsp)* fix hover and go-to-definition at the end of a word and for local menu texts
+
+### Other
+
+- drop fallbacks for unbuilt decomps, report missing includes in the editor
+
 ## [0.9.0](https://github.com/KalaayPT/rotom/compare/v0.8.2...v0.9.0) - 2026-12-29
 
 ### Added
