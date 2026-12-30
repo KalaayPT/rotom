@@ -8,20 +8,6 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// Callback used by recursive include loading when a non-system `#include "..."`
-/// cannot be resolved as a normal on-disk file.
-///
-/// The callback receives:
-/// - the symbol table being populated
-/// - the directory of the current file/source being processed
-/// - the configured include directories
-/// - the unresolved include path exactly as written
-///
-/// Return `Ok(true)` if the include was handled by some caller-specific fallback,
-/// `Ok(false)` if it was not handled, or an error if handling failed.
-type UnresolvedIncludeHandler<'a> =
-    dyn FnMut(&mut SymbolTable, &Path, &[PathBuf], &str) -> std::io::Result<bool> + 'a;
-
 pub use crate::c_parser::defines::parse_defines;
 pub use crate::c_parser::defines::parse_value;
 pub use crate::c_parser::enums::{parse_enum, parse_enums};
@@ -393,33 +379,6 @@ impl SymbolTable {
         self.loaded_files.insert(tracked);
     }
 
-    /// Whether the parent chain already loaded `path`.
-    ///
-    /// Mirrors the skip in [`Self::load_recursive_internal`]: the symbols stay
-    /// reachable through the parent, so re-loading them into a child table is
-    /// pure duplicated work.
-    fn parent_already_loaded(&self, path: &Path) -> bool {
-        let Some(parent) = &self.parent else {
-            return false;
-        };
-        let tracked = self.source_manager.as_ref().map_or_else(
-            || path.canonicalize().unwrap_or_else(|_| path.to_path_buf()),
-            |sm| sm.canonicalize(path),
-        );
-        parent.loaded_files.contains(&tracked)
-    }
-
-    /// Load a list file unless the parent chain already provides its symbols.
-    ///
-    /// Used by the unresolved-include fallbacks, which are reached once per
-    /// script for shared generated lists the base table normally already holds.
-    fn load_list_file_unless_in_parent(&mut self, path: &Path) -> std::io::Result<()> {
-        if self.parent_already_loaded(path) {
-            return Ok(());
-        }
-        self.load_list_file(path)
-    }
-
     pub fn load_header(&mut self, path: impl AsRef<Path>) -> std::io::Result<()> {
         self.load_file_with_tag(path, SymbolTag::Global)
     }
@@ -457,156 +416,47 @@ impl SymbolTable {
         Ok(())
     }
 
+    /// Load a file and the files it includes, skipping includes that can't be found.
     pub fn load_recursive(
         &mut self,
         path: impl AsRef<Path>,
         include_dirs: &[PathBuf],
     ) -> std::io::Result<()> {
-        self.load_recursive_with_handler(path, include_dirs, None)
+        let sm = self.source_manager_or_new();
+        let mut visited = FxHashSet::default();
+        self.load_recursive_internal(path.as_ref(), include_dirs, &sm, &mut visited, false)
     }
 
-    /// Recursively load a file and its local `#include` dependencies.
-    /// Returns `NotFound` if a non-system include cannot be resolved from the
-    /// parent directory or `include_dirs`.
+    /// Like [`Self::load_recursive`], but an include that can't be found is an error.
     pub fn load_recursive_strict(
         &mut self,
         path: impl AsRef<Path>,
         include_dirs: &[PathBuf],
     ) -> std::io::Result<()> {
-        let mut unresolved_include_handler = |_table: &mut SymbolTable,
-                                              parent_dir: &Path,
-                                              _include_dirs: &[PathBuf],
-                                              include_path: &str|
-         -> std::io::Result<bool> {
-            Err(std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                format!(
-                    "Unresolved include '{}' (searched from {})",
-                    include_path,
-                    parent_dir.display()
-                ),
-            ))
-        };
-
-        self.load_recursive_with_handler(path, include_dirs, Some(&mut unresolved_include_handler))
-    }
-
-    /// Recursively load a file and its local `#include` dependencies, with an
-    /// optional callback for unresolved non-system includes.
-    ///
-    /// The handler is only called after normal include-path resolution fails.
-    /// This keeps core recursive loading generic while allowing caller-specific
-    /// fallback behavior when needed.
-    pub fn load_recursive_with_handler(
-        &mut self,
-        path: impl AsRef<Path>,
-        include_dirs: &[PathBuf],
-        mut unresolved_include_handler: Option<&mut UnresolvedIncludeHandler<'_>>,
-    ) -> std::io::Result<()> {
-        let path = path.as_ref();
-        let sm = self
-            .source_manager
-            .get_or_insert_with(SourceManager::new)
-            .clone();
+        let sm = self.source_manager_or_new();
         let mut visited = FxHashSet::default();
-        self.load_recursive_internal(
-            path,
-            include_dirs,
-            &sm,
-            &mut visited,
-            SymbolTag::Global,
-            &mut unresolved_include_handler,
-        )
+        self.load_recursive_internal(path.as_ref(), include_dirs, &sm, &mut visited, true)
     }
 
-    pub fn load_recursive_str(
-        &mut self,
-        content: &str,
-        root_dir: impl AsRef<Path>,
-        include_dirs: &[PathBuf],
-    ) -> std::io::Result<()> {
-        self.load_recursive_str_with_handler(content, root_dir, include_dirs, None)
-    }
-
-    /// Recursively load includes referenced from inline source content, with an
-    /// optional callback for unresolved non-system includes.
-    ///
-    /// The handler has the same semantics as `load_recursive_with_handler` and
-    /// is only invoked when ordinary include resolution fails.
-    pub fn load_recursive_str_with_handler(
-        &mut self,
-        content: &str,
-        root_dir: impl AsRef<Path>,
-        include_dirs: &[PathBuf],
-        mut unresolved_include_handler: Option<&mut UnresolvedIncludeHandler<'_>>,
-    ) -> std::io::Result<()> {
-        let root_dir = root_dir.as_ref();
-        let sm = self
-            .source_manager
+    fn source_manager_or_new(&mut self) -> SourceManager {
+        self.source_manager
             .get_or_insert_with(SourceManager::new)
-            .clone();
-
-        let dummy_path = root_dir.join("inline_source.h");
-
-        for def in parse_defines(content) {
-            self.process_define(def.name, def.value, &dummy_path, SymbolTag::Global);
-        }
-        for function_macro in crate::c_parser::defines::parse_function_macros(content) {
-            self.process_function_macro(function_macro, &dummy_path, SymbolTag::Global);
-        }
-        for e in parse_enums(content) {
-            self.process_enum(e, &dummy_path, SymbolTag::Global);
-        }
-
-        let includes = crate::c_parser::includes::parse_includes(content);
-        for inc in includes {
-            if inc.is_system {
-                continue;
-            }
-
-            if let Some(p) = Self::resolve_include_path(root_dir, include_dirs, &inc.path) {
-                let mut visited = FxHashSet::default();
-                self.load_recursive_internal(
-                    &p,
-                    include_dirs,
-                    &sm,
-                    &mut visited,
-                    SymbolTag::Global,
-                    &mut unresolved_include_handler,
-                )?;
-            } else if let Some(handler) = unresolved_include_handler.as_mut() {
-                handler(self, root_dir, include_dirs, &inc.path)?;
-            }
-        }
-        Ok(())
+            .clone()
     }
 
     /// Load constants from already-parsed `#include` and `#define` directives.
     ///
     /// This is a thin bridge for callers (e.g. the Rotom compiler) that have
     /// already extracted preprocessor directives from their own parser.  Each
-    /// include path is resolved and loaded recursively; each define is fed
-    /// directly to `process_define` so Uxie handles evaluation, caching, and
-    /// pending resolution just like a parsed C file.
+    /// define is fed directly to `process_define` and each include is loaded as
+    /// [`Self::load_recursive_strict`] does, so Uxie handles evaluation, caching,
+    /// and pending resolution just like a parsed C file.
     pub fn load_c_directives(
         &mut self,
         defines: &[crate::c_parser::defines::CDefine],
         includes: &[crate::c_parser::includes::CInclude],
         root_dir: &Path,
         include_dirs: &[PathBuf],
-    ) -> std::io::Result<()> {
-        self.load_c_directives_with_handler(defines, includes, root_dir, include_dirs, None)
-    }
-
-    /// Load constants from already-parsed `#include` and `#define` directives,
-    /// with the same unresolved-include fallback hook used by recursive file loading.
-    pub fn load_c_directives_with_handler(
-        &mut self,
-        defines: &[crate::c_parser::defines::CDefine],
-        includes: &[crate::c_parser::includes::CInclude],
-        root_dir: &Path,
-        include_dirs: &[PathBuf],
-        mut unresolved_include_handler: Option<&mut UnresolvedIncludeHandler<'_>>,
     ) -> std::io::Result<()> {
         let dummy_path = root_dir.join("inline_source.h");
 
@@ -619,40 +469,9 @@ impl SymbolTable {
             );
         }
 
-        let sm = self
-            .source_manager
-            .get_or_insert_with(SourceManager::new)
-            .clone();
+        let sm = self.source_manager_or_new();
         let mut visited = FxHashSet::default();
-
-        for inc in includes {
-            if inc.is_system {
-                continue;
-            }
-            if let Some(p) = Self::resolve_include_path(root_dir, include_dirs, &inc.path) {
-                self.load_recursive_internal(
-                    &p,
-                    include_dirs,
-                    &sm,
-                    &mut visited,
-                    SymbolTag::Global,
-                    &mut unresolved_include_handler,
-                )?;
-            } else if let Some(handler) = unresolved_include_handler.as_mut() {
-                handler(self, root_dir, include_dirs, &inc.path)?;
-            } else {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::NotFound,
-                    format!(
-                        "Unresolved include '{}' (searched from {})",
-                        inc.path,
-                        root_dir.display()
-                    ),
-                ));
-            }
-        }
-
-        Ok(())
+        self.load_includes(includes, root_dir, include_dirs, &sm, &mut visited, true)
     }
 
     pub(crate) fn resolve_include_path(
@@ -681,8 +500,7 @@ impl SymbolTable {
         include_dirs: &[PathBuf],
         sm: &SourceManager,
         visited: &mut FxHashSet<PathBuf>,
-        tag: SymbolTag,
-        unresolved_include_handler: &mut Option<&mut UnresolvedIncludeHandler<'_>>,
+        strict: bool,
     ) -> std::io::Result<()> {
         let canonical = sm.canonicalize_strict(path)?;
         if !visited.insert(canonical.clone()) {
@@ -700,27 +518,45 @@ impl SymbolTable {
         }
 
         let entry = sm.get_or_parse(path)?;
-        self.load_file_entry(&entry, &canonical, tag.clone());
+        self.load_file_entry(&entry, &canonical, SymbolTag::Global);
         self.loaded_files.insert(canonical.clone());
 
         let parent_dir = path.parent().unwrap_or(Path::new("."));
 
-        for inc in &entry.includes {
+        self.load_includes(
+            &entry.includes,
+            parent_dir,
+            include_dirs,
+            sm,
+            visited,
+            strict,
+        )
+    }
+
+    fn load_includes(
+        &mut self,
+        includes: &[crate::c_parser::includes::CInclude],
+        parent_dir: &Path,
+        include_dirs: &[PathBuf],
+        sm: &SourceManager,
+        visited: &mut FxHashSet<PathBuf>,
+        strict: bool,
+    ) -> std::io::Result<()> {
+        for inc in includes {
             if inc.is_system {
                 continue;
             }
-
-            if let Some(p) = Self::resolve_include_path(parent_dir, include_dirs, &inc.path) {
-                self.load_recursive_internal(
-                    &p,
-                    include_dirs,
-                    sm,
-                    visited,
-                    tag.clone(),
-                    unresolved_include_handler,
-                )?;
-            } else if let Some(handler) = unresolved_include_handler.as_mut() {
-                handler(self, parent_dir, include_dirs, &inc.path)?;
+            if let Some(path) = Self::resolve_include_path(parent_dir, include_dirs, &inc.path) {
+                self.load_recursive_internal(&path, include_dirs, sm, visited, strict)?;
+            } else if strict {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    format!(
+                        "Unresolved include '{}' (searched from {}); check its path, or run `make` if the build generates it",
+                        inc.path,
+                        parent_dir.display()
+                    ),
+                ));
             }
         }
 
@@ -834,20 +670,11 @@ impl SymbolTable {
 
     /// Load vendored variable and flag constants from a script command database JSON file.
     ///
-    /// These constants are a fallback: DB vars are loaded only when no variable
-    /// symbols are already known, and DB flags are loaded only when no flag
-    /// symbols are already known.
+    /// Only binary projects need these; a decomp defines its own.
     pub fn load_database_var_flag_constants(
         &mut self,
         path: impl AsRef<Path>,
     ) -> std::io::Result<usize> {
-        let (needs_vars, needs_flags) = (
-            !self.has_family_constants(ConstantFamily::Variable),
-            !self.has_family_constants(ConstantFamily::Flag),
-        );
-        if !needs_vars && !needs_flags {
-            return Ok(0);
-        }
         let path = path.as_ref();
         let content = std::fs::read_to_string(path).map_err(|err| {
             std::io::Error::new(
@@ -867,22 +694,8 @@ impl SymbolTable {
                 ),
             )
         })?;
-        let mut loaded = 0usize;
-        if needs_vars {
-            loaded += self.load_database_constant_object(&json, "vars", path)?;
-        }
-        if needs_flags {
-            loaded += self.load_database_constant_object(&json, "flags", path)?;
-        }
-        Ok(loaded)
-    }
-
-    fn has_family_constants(&self, family: ConstantFamily) -> bool {
-        self.symbol_to_family.values().any(|known| *known == family)
-            || self
-                .parent
-                .as_ref()
-                .is_some_and(|parent| parent.has_family_constants(family))
+        Ok(self.load_database_constant_object(&json, "vars", path)?
+            + self.load_database_constant_object(&json, "flags", path)?)
     }
 
     /// Load one top-level DB constant section, such as `vars` or `flags`.
@@ -1190,16 +1003,6 @@ impl SymbolTable {
             }
         }
         self.pending.clear();
-    }
-
-    pub fn collect_for_file(
-        path: impl AsRef<Path>,
-        include_dirs: &[PathBuf],
-        sm: SourceManager,
-    ) -> std::io::Result<Self> {
-        let mut table = Self::with_source_manager(sm);
-        table.load_recursive(path, include_dirs)?;
-        Ok(table)
     }
 
     pub fn get_source_manager(&self) -> SourceManager {
@@ -2003,75 +1806,6 @@ impl SymbolTable {
         }
 
         Ok(count)
-    }
-
-    /// Resolve an unresolved `#include "generated/foo.h"` by loading the
-    /// sibling `.txt` list file if present.
-    ///
-    /// pokeplatinum keeps authoritative
-    /// constant lists as `generated/<name>.txt` and only emits the matching
-    /// `<name>.h` during build. Sources still `#include` the `.h`, so when
-    /// the build hasn't run we can't resolve them. This fallback redirects
-    /// any such include to its `.txt` equivalent, loading the same symbols
-    /// the built header would have produced.
-    ///
-    /// Returns `Ok(true)` if a `.txt` equivalent was found and loaded.
-    pub fn try_load_generated_header_fallback(
-        &mut self,
-        parent_dir: &Path,
-        include_dirs: &[PathBuf],
-        include_path: &str,
-    ) -> std::io::Result<bool> {
-        if !include_path.ends_with(".h") {
-            return Ok(false);
-        }
-
-        let txt_path_str = format!("{}.txt", &include_path[..include_path.len() - 2]);
-        let direct = parent_dir.join(&txt_path_str);
-        if direct.is_file() {
-            self.load_list_file_unless_in_parent(&direct)?;
-            return Ok(true);
-        }
-
-        for dir in include_dirs {
-            let candidate = dir.join(&txt_path_str);
-            if candidate.is_file() {
-                self.load_list_file_unless_in_parent(&candidate)?;
-                return Ok(true);
-            }
-        }
-
-        Ok(false)
-    }
-
-    pub fn try_load_text_bank_include_json(
-        &mut self,
-        parent_dir: &Path,
-        include_dirs: &[PathBuf],
-        include_path: &str,
-    ) -> std::io::Result<bool> {
-        if !include_path.ends_with(".h") || !include_path.contains("/bank/") {
-            return Ok(false);
-        }
-
-        let without_ext = &include_path[..include_path.len() - 2];
-        let json_path_str = without_ext.replacen("/bank/", "/", 1) + ".json";
-
-        let direct = parent_dir.join(&json_path_str);
-        if direct.is_file() {
-            self.load_text_bank_json(&direct)?;
-            return Ok(true);
-        }
-
-        for dir in include_dirs {
-            let candidate = dir.join(&json_path_str);
-            if candidate.is_file() {
-                self.load_text_bank_json(&candidate)?;
-                return Ok(true);
-            }
-        }
-
-        Ok(false)
     }
 
     fn collect_header_files(dir: &Path, files: &mut Vec<PathBuf>) -> std::io::Result<()> {

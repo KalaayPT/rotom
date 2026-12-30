@@ -16,7 +16,7 @@ pub mod workspace;
 pub use c_parser::{ConstantFamily, SymbolTable, canonicalize_constant_name};
 pub use error::{Result, UxieError};
 pub use game::{Game, GameFamily, GameLanguage, RomIdentity};
-pub use map_header::{MapHeader, MapHeaderJson};
+pub use map_header::MapHeader;
 pub use provider::{Arm9Provider, DataProvider};
 pub use rom_header::RomHeader;
 pub use script_file::ScriptTable;

@@ -1197,36 +1197,6 @@ metang_generators = {
     }
 
     #[test]
-    fn test_load_database_var_flag_constants_skips_existing_var_and_flag_families() {
-        let dir = tempdir().unwrap();
-        let db_path = dir.path().join("hgss_v2.json");
-        std::fs::write(
-            &db_path,
-            r#"{
-                "vars": {
-                    "VARS_END": { "id": 16751 }
-                },
-                "flags": {
-                    "FLAG_MAPTEMP_001": { "id": 2 }
-                }
-            }"#,
-        )
-        .unwrap();
-
-        let mut table = SymbolTable::new();
-        table.insert_define("VAR_FROM_HEADER".to_string(), 16384);
-        table.insert_define("FLAG_FROM_HEADER".to_string(), 1);
-
-        let loaded = table.load_database_var_flag_constants(&db_path).unwrap();
-
-        assert_eq!(loaded, 0);
-        assert_eq!(table.resolve_constant("VAR_FROM_HEADER"), Some(16384));
-        assert_eq!(table.resolve_constant("FLAG_FROM_HEADER"), Some(1));
-        assert_eq!(table.resolve_constant("VARS_END"), None);
-        assert_eq!(table.resolve_constant("FLAG_MAPTEMP_001"), None);
-    }
-
-    #[test]
     fn test_load_from_url_http_404_returns_error() {
         if !curl_available() {
             eprintln!("Skipping: curl is not available");

@@ -71,16 +71,23 @@ fn compute_diagnostics_inner(
         });
     } else if let (Some(ast), Some(project)) = (ast.as_ref(), project) {
         let mut file_constants = project.project_constants().clone();
-        if (source.contains("#include") || source.contains("#define"))
-            && let Some(script_dir) = source_path.and_then(Path::parent)
-        {
-            let _ = file_constants.apply_directives(script_dir, source, &ast.items);
+        let applied = match source_path.and_then(Path::parent) {
+            Some(script_dir) => file_constants.apply_directives(script_dir, source, &ast.items),
+            None => Ok(()),
+        };
+        if let Err(error) = applied {
+            // The same goes for the constants from the script's includes.
+            errors.push(CompileError::Analysis {
+                span: 0..0,
+                message: error.to_string(),
+            });
+        } else {
+            let mut analyzer = Analyzer::with_database(&file_constants, project.db());
+            if let Err(e) = analyzer.analyze(ast) {
+                errors.push(e);
+            }
+            warnings.clone_from(&analyzer.warnings);
         }
-        let mut analyzer = Analyzer::with_database(&file_constants, project.db());
-        if let Err(e) = analyzer.analyze(ast) {
-            errors.push(e);
-        }
-        warnings.clone_from(&analyzer.warnings);
     }
 
     if let (Some(ast), Some(project)) = (ast.as_ref(), project) {
@@ -365,7 +372,7 @@ Handle:
     }
 
     #[test]
-    fn unbuilt_project_reports_only_that_it_needs_a_build() {
+    fn missing_build_output_is_reported_instead_of_undefined_constants() {
         let temp = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(temp.path().join("res/field")).unwrap();
         std::fs::write(temp.path().join("res/field/scripts.order"), "").unwrap();
@@ -394,12 +401,24 @@ default_file = {:?}
         std::fs::write(temp.path().join("rotom.toml"), config).unwrap();
         let config = rotom::project::config::load_config(temp.path()).unwrap();
         let project = rotom::ProjectContext::load_tolerant(temp.path(), &config).unwrap();
-        let source = "script Test #1:\n    SetFlag FLAG_FROM_HEADER\n    End\n";
+        let source = "#include \"res/text/bank/new.h\"\nscript Test #1:\n    SetFlag FLAG_FROM_HEADER\n    End\n";
+        let script = temp.path().join("res/field/scripts.rotom");
 
-        let diagnostics = compute_diagnostics(source, Some(&project), None);
+        let diagnostics = compute_diagnostics(source, Some(&project), Some(&script));
 
         assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
         assert!(diagnostics[0].message.contains("run `make` first"));
+
+        // Built, but before the new text bank was added.
+        let maps = temp.path().join("build/res/field/maps");
+        std::fs::create_dir_all(&maps).unwrap();
+        std::fs::write(maps.join("headers.h"), "").unwrap();
+        let project = rotom::ProjectContext::load_tolerant(temp.path(), &config).unwrap();
+
+        let diagnostics = compute_diagnostics(source, Some(&project), Some(&script));
+
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+        assert!(diagnostics[0].message.contains("'res/text/bank/new.h'"));
     }
 
     #[test]

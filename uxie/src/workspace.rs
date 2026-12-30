@@ -1360,12 +1360,7 @@ impl Workspace {
         // NOTE: We intentionally do NOT load build/res/field/maps/locals
         // headers here. Those contain per-map LOCALID_* definitions that
         // conflict across maps. Each script should load its own locals header
-        // via #include resolution in collect_constants_for_file() or
-        // collect_constants_for_source().
-
-        if let Some(command_database) = Self::command_database_path(root, family) {
-            symbols.load_database_var_flag_constants(command_database)?;
-        }
+        // via #include resolution.
 
         Ok(())
     }
@@ -1391,33 +1386,6 @@ impl Workspace {
         }
 
         Ok(())
-    }
-
-    fn include_dirs(&self) -> Vec<PathBuf> {
-        if self.project_type == ProjectType::Decomp {
-            Self::decomp_include_dirs(&self.project_path)
-        } else {
-            Vec::new()
-        }
-    }
-
-    pub fn collect_constants_for_file(
-        &self,
-        path: impl AsRef<Path>,
-    ) -> std::io::Result<SymbolTable> {
-        let mut table = SymbolTable::with_parent(self.symbols.clone());
-        table.load_recursive(path.as_ref(), &self.include_dirs())?;
-        Ok(table)
-    }
-
-    pub fn collect_constants_for_source(
-        &self,
-        source: &str,
-        current_file_dir: impl AsRef<Path>,
-    ) -> std::io::Result<SymbolTable> {
-        let mut table = SymbolTable::with_parent(self.symbols.clone());
-        table.load_recursive_str(source, current_file_dir.as_ref(), &self.include_dirs())?;
-        Ok(table)
     }
 
     /// Resolve a symbolic constant from the workspace symbol table.
@@ -1542,25 +1510,6 @@ mod tests {
         let msgdata = root.join("build/heartgold.us/files/msgdata");
         fs::create_dir_all(&msgdata).unwrap();
         fs::write(msgdata.join("msg.naix"), "").unwrap();
-    }
-
-    fn write_command_database_var_flag_fixture(root: &Path) -> PathBuf {
-        let db_dir = root.join(".rotom/command_database");
-        fs::create_dir_all(&db_dir).unwrap();
-        let db_path = db_dir.join("hgss_v2.json");
-        fs::write(
-            &db_path,
-            r#"{
-                "vars": {
-                    "VARS_END": { "id": 16751 }
-                },
-                "flags": {
-                    "FLAG_MAPTEMP_001": { "id": 1 }
-                }
-            }"#,
-        )
-        .unwrap();
-        db_path
     }
 
     #[test]
@@ -1692,48 +1641,6 @@ mod tests {
             &file_symbols,
         );
         assert_eq!(result, "ApplyMovement 0\nSetFlag 100\n");
-    }
-
-    #[test]
-    fn test_collect_constants_for_file_loads_map_local_event_ids() {
-        let dir = tempdir().unwrap();
-        let root = dir.path();
-
-        std::fs::create_dir_all(root.join("include")).unwrap();
-        std::fs::create_dir_all(root.join("res/field/maps/test_map")).unwrap();
-        std::fs::create_dir_all(root.join("build/res/field/maps/locals")).unwrap();
-        write_platinum_build_output(root);
-
-        std::fs::write(root.join("res/field/scripts.order"), "scripts_test_map\n").unwrap();
-        std::fs::write(
-            root.join("res/field/maps/test_map/scripts.s"),
-            concat!(
-                "#include \"res/field/maps/locals/test_map.h\"\n",
-                "ApplyMovement LOCALID_HIKER, TestMovement\n",
-            ),
-        )
-        .unwrap();
-        std::fs::write(
-            root.join("build/res/field/maps/locals/test_map.h"),
-            "#define LOCALID_HIKER 0\n#define LOCALID_TWIN 1\n",
-        )
-        .unwrap();
-
-        let ws = Workspace::open_decomp(root).unwrap();
-
-        assert_eq!(ws.resolve_constant("LOCALID_HIKER"), None);
-        assert_eq!(ws.resolve_constant("LOCALID_TWIN"), None);
-
-        let symbols = ws
-            .collect_constants_for_file(root.join("res/field/maps/test_map/scripts.s"))
-            .unwrap();
-
-        assert_eq!(symbols.resolve_constant("LOCALID_HIKER"), Some(0));
-        assert_eq!(symbols.resolve_constant("LOCALID_TWIN"), Some(1));
-
-        let resolved =
-            ws.resolve_script_symbols_with("ApplyMovement LOCALID_HIKER, TestMovement", &symbols);
-        assert_eq!(resolved, "ApplyMovement 0, TestMovement");
     }
 
     #[test]
@@ -1927,22 +1834,6 @@ mod tests {
         assert_eq!(ws.project_type, ProjectType::Decomp);
         assert_eq!(ws.game, Game::HeartGold);
         assert_eq!(ws.family, GameFamily::HGSS);
-    }
-
-    #[test]
-    fn test_open_decomp_uses_command_database_as_var_flag_fallback() {
-        let dir = tempdir().unwrap();
-        let root = dir.path().join("totally_generic_project");
-
-        fs::create_dir_all(root.join("files/fielddata/script/scr_seq")).unwrap();
-        write_hgss_build_output(&root);
-        write_command_database_var_flag_fixture(&root);
-
-        let ws = Workspace::open_decomp(&root).unwrap();
-
-        assert_eq!(ws.family, GameFamily::HGSS);
-        assert_eq!(ws.resolve_constant("VARS_END"), Some(16751));
-        assert_eq!(ws.resolve_constant("FLAG_MAPTEMP_001"), Some(1));
     }
 
     #[test]

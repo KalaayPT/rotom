@@ -63,7 +63,6 @@ clap = { version = "4.5.51", features = ["derive"] }
 codespan-reporting = "0.13.1"
 dashmap = "6.1.0"
 lsp-types = { version = "0.97", optional = true }
-linked_hash_set = "0.1.6"
 rayon = "1.11.0"
 regex = "1.12.2"
 serde = {version = "1.0.228", features = ["derive"] }

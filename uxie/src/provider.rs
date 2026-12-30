@@ -791,7 +791,7 @@ mod tests {
             r"
         [MAP_HEADER_TEST] = {
             .areaDataArchiveID = 1,
-            .unk_01 = 2,
+            .preloadedMapObjectsArchiveID = 2,
             .mapMatrixID = 3,
             .scriptsArchiveID = 4,
             .initScriptsArchiveID = 5,
@@ -1010,7 +1010,7 @@ mod tests {
             r"
         [MAP_HEADER_GOOD] = {
             .areaDataArchiveID = 1,
-            .unk_01 = 2,
+            .preloadedMapObjectsArchiveID = 2,
             .mapMatrixID = 3,
             .scriptsArchiveID = 4,
             .initScriptsArchiveID = 5,
@@ -1054,7 +1054,7 @@ mod tests {
             r"
         [MAP_HEADER_TEST] = {
             .areaDataArchiveID = 1,
-            .unk_01 = 2,
+            .preloadedMapObjectsArchiveID = 2,
             .mapMatrixID = 3,
             .scriptsArchiveID = 4,
             .initScriptsArchiveID = 5,
@@ -1088,7 +1088,7 @@ mod tests {
             r"
         [MAP_HEADER_TEST] = {
             .areaDataArchiveID = 1,
-            .unk_01 = 2,
+            .preloadedMapObjectsArchiveID = 2,
             .mapMatrixID = 3,
             .scriptsArchiveID = 99,
             .initScriptsArchiveID = 5,
@@ -1126,7 +1126,7 @@ mod tests {
             r"
         [MAP_HEADER_A] = {
             .areaDataArchiveID = 1,
-            .unk_01 = 2,
+            .preloadedMapObjectsArchiveID = 2,
             .mapMatrixID = 3,
             .scriptsArchiveID = 4,
             .initScriptsArchiveID = 5,
@@ -1148,7 +1148,7 @@ mod tests {
         },
         [MAP_HEADER_B] = {
             .areaDataArchiveID = 21,
-            .unk_01 = 22,
+            .preloadedMapObjectsArchiveID = 22,
             .mapMatrixID = 23,
             .scriptsArchiveID = 4,
             .initScriptsArchiveID = 5,

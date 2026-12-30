@@ -51,7 +51,7 @@ pub fn parsed_to_pt_header(
     if let Some(v) = resolve_field_value(parsed, "areaDataArchiveID", symbols)? {
         h.area_data_id = v as u8;
     }
-    if let Some(v) = resolve_field_value(parsed, "unk_01", symbols)? {
+    if let Some(v) = resolve_field_value(parsed, "preloadedMapObjectsArchiveID", symbols)? {
         h.unknown1 = v as u8;
     }
     if let Some(v) = resolve_field_value(parsed, "mapMatrixID", symbols)? {
@@ -299,7 +299,7 @@ mod tests {
         let source = r"
     [MAP_HEADER_JUBILIFE_CITY] = {
         .areaDataArchiveID = 0x6,
-        .unk_01 = 0x0,
+        .preloadedMapObjectsArchiveID = 0x0,
         .mapMatrixID = 0x0,
         .scriptsArchiveID = scripts_jubilife_city,
         .msgArchiveID = TEXT_BANK_JUBILIFE_CITY,
