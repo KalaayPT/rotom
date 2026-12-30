@@ -50,6 +50,11 @@ pub struct Lowerer<'a> {
     /// [`uxie::Workspace::script_name`] of the script being compiled, used to resolve the
     /// text archive for string literal arguments.
     script_name: String,
+    /// Whether the last menu started so far takes its texts from the script's own text
+    /// archive instead of the shared menu texts. Also `true` before the first menu: entries
+    /// there belong to a menu started in a block further down, which the games only do with
+    /// the script's own texts.
+    menu_uses_script_texts: bool,
 }
 
 impl<'a> Lowerer<'a> {
@@ -67,6 +72,7 @@ impl<'a> Lowerer<'a> {
             project: None,
             global_script_dependencies: RefCell::new(HashMap::new()),
             script_name: String::new(),
+            menu_uses_script_texts: true,
         }
     }
 
@@ -88,6 +94,7 @@ impl<'a> Lowerer<'a> {
             project: None,
             global_script_dependencies: RefCell::new(HashMap::new()),
             script_name: String::new(),
+            menu_uses_script_texts: true,
         }
     }
 
@@ -116,6 +123,7 @@ impl<'a> Lowerer<'a> {
             project: Some(project),
             global_script_dependencies: RefCell::new(HashMap::new()),
             script_name,
+            menu_uses_script_texts: true,
         }
     }
 
@@ -817,6 +825,10 @@ impl<'a> Lowerer<'a> {
 
         if cmd.is_macro() {
             return self.expand_macro(command, args, macro_depth, source_span);
+        }
+
+        if let Some(uses_script_texts) = uxie::Workspace::menu_uses_script_texts(command) {
+            self.menu_uses_script_texts = uses_script_texts;
         }
 
         let materialized_args = self.materialize_command_args(command, cmd, args)?;
@@ -1552,12 +1564,12 @@ impl<'a> Lowerer<'a> {
         self.lower_command(name, &final_args, 0, source_span)
     }
 
-    /// Resolve args, routing string literals for `text_slot` params into the
-    /// correct text archive for the command.
+    /// Resolve args, routing string literals into the correct text archive for the command.
     ///
     /// Two sources of archive override are tried in order:
-    /// 1. A fixed per-command archive (e.g. `AddMenuEntryImm` always writes to the menu archive).
-    /// 2. A sibling `text_archive` param in the same call (e.g. `MessageFromBank 1, "..."` writes
+    /// 1. The shared menu texts, for all texts of an entry (e.g. `AddMenuEntryImm`) unless
+    ///    its menu uses the script's own texts.
+    /// 2. For `text_slot` params, a sibling `text_archive` param in the same call (e.g. `MessageFromBank 1, "..."` writes
     ///    to archive 1 — the value of the first argument).
     fn resolve_args_for_command(
         &self,
@@ -1565,11 +1577,14 @@ impl<'a> Lowerer<'a> {
         params: &[crate::database::ParamDef],
         args: &[Expression],
     ) -> ParseResult<Vec<Arg>> {
-        // Fixed per-command override (menu archive commands, etc.)
-        let fixed_archive = self.msg_archive_for_command(command);
+        let menu_archive = if self.menu_uses_script_texts {
+            None
+        } else {
+            self.msg_archive_for_command(command)
+        };
 
         // Dynamic override: read the value of the `text_archive` param when present.
-        let dynamic_archive: Option<u16> = if fixed_archive.is_none() {
+        let dynamic_archive: Option<u16> = if menu_archive.is_none() {
             params
                 .iter()
                 .position(|p| p.name == "text_archive")
@@ -1580,18 +1595,12 @@ impl<'a> Lowerer<'a> {
             None
         };
 
-        let effective_archive = fixed_archive.or(dynamic_archive);
-
         args.iter()
             .enumerate()
             .map(|(i, arg)| {
-                let override_for_arg = if effective_archive.is_some()
-                    && params.get(i).is_some_and(|p| p.name == "text_slot")
-                {
-                    effective_archive
-                } else {
-                    None
-                };
+                let override_for_arg = menu_archive.or_else(|| {
+                    dynamic_archive.filter(|_| params.get(i).is_some_and(|p| p.name == "text_slot"))
+                });
                 self.resolve_arg_with_archive(
                     arg,
                     override_for_arg,
@@ -1601,8 +1610,7 @@ impl<'a> Lowerer<'a> {
             .collect()
     }
 
-    /// Return the fixed text archive ID for a command, or `None` to use the
-    /// script file's default archive.
+    /// Return the shared menu text archive ID if `command` adds a menu entry, or `None`.
     fn msg_archive_for_command(&self, command: &str) -> Option<u16> {
         uxie::Workspace::menu_entry_id(
             command,
@@ -5153,6 +5161,86 @@ TestLabel:
             } else {
                 assert!(analyzer.warnings.is_empty(), "{argument}");
             }
+        }
+    }
+
+    /// The game reads all texts of a menu entry from the archive its menu was started
+    /// with, so inline text stored anywhere else shows the wrong message.
+    #[test]
+    fn inline_menu_texts_go_to_the_archive_their_menu_reads() {
+        let cases = [
+            (
+                DatabaseV2::test_platinum(),
+                uxie::game::Game::Platinum,
+                361,
+                r#"
+script Test #1:
+    InitLocalTextMenu 1, 1, 0, 1, 0x800C
+    AddMenuEntryImm "script 1", 0
+    AddMenuEntry "script 2", 1
+    InitGlobalTextMenu 1, 1, 0, 1, 0x800C
+    AddMenuEntryImm "shared 1", 0
+    Message "script 3"
+    AddMenuEntry "shared 2", 1
+    InitLocalTextListMenu 1, 1, 0, 1, 0x800C
+    AddListMenuEntry "script 4", "script 5", 0
+    InitGlobalTextListMenu 1, 1, 0, 1, 0x800C
+    AddListMenuEntry "shared 3", "shared 4", 0
+    End
+"#,
+            ),
+            (
+                DatabaseV2::test_hgss(),
+                uxie::game::Game::HeartGold,
+                191,
+                r#"
+script Test #1:
+    Call StartMenu
+    MenuItemAdd "script 1", "script 2", 0
+    MenuExec
+    End
+StartMenu:
+    MenuInit 1, 1, 0, 1, 0x800C
+    Return
+    MenuInitStdGmm 1, 1, 0, 1, 0x800C
+    MenuItemAdd "shared 1", "shared 2", 0
+    ScrCmd_065 1, 1, 0, 1, 0x800C
+    ScrCmd_066 "script 3", 0
+    ScrCmd_064 1, 1, 0, 1, 0x800C
+    ScrCmd_066 "shared 3", 0
+    ScrCmd_069 1, 1, 0, 1, 0x800C
+    ScrCmd_070 "script 4", "script 5", 0
+    ScrCmd_068 1, 1, 0, 1, 0x800C
+    ScrCmd_070 "shared 4", 255, 0
+    End
+"#,
+            ),
+        ];
+        for (db, game, shared_archive, source) in cases {
+            let mut constants = ConstantDb::new();
+            constants.load_from_db(db);
+            let file = Parser::new(Lexer::new(source)).parse_script_file().unwrap();
+            let mut analyzer = Analyzer::with_database(&constants, db);
+            analyzer.analyze(&file).unwrap();
+            let (_temp, workspace) = workspace_with_archives(game, &[1, shared_archive]);
+            let project = project_for_workspace(workspace.clone());
+            Lowerer::for_file(&analyzer.symbols, &project, &constants, "0001".to_string())
+                .lower_script_file(&file)
+                .unwrap();
+
+            let texts = |archive| -> Vec<_> {
+                (0..)
+                    .map_while(|index| workspace.read_message(archive, index))
+                    .collect()
+            };
+            assert_eq!(
+                texts(1),
+                ["script 1", "script 2", "script 3", "script 4", "script 5"]
+            );
+            assert_eq!(
+                texts(shared_archive),
+                ["shared 1", "shared 2", "shared 3", "shared 4"]
+            );
         }
     }
 

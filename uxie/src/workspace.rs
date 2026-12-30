@@ -488,16 +488,53 @@ impl Workspace {
         stem.parse::<u16>().ok()
     }
 
-    /// Return the menu entry text archive ID for a command, or `None`.
+    /// Return whether the menu started by `command` takes its texts from the script's
+    /// own text archive (`true`) or from the shared menu texts (`false`).
+    ///
+    /// Returns `None` for commands that do not start a menu.
+    pub fn menu_uses_script_texts(command: &str) -> Option<bool> {
+        match command {
+            "InitLocalTextMenu"
+            | "InitLocalTextListMenu"
+            | "MenuInit"
+            | "ScrCmd_065"
+            | "ScrCmd_069"
+            | "MultiLocalText"
+            | "ListLocalText"
+            | "MultiTouchLocalText" => Some(true),
+            "InitGlobalTextMenu"
+            | "InitGlobalTextListMenu"
+            | "MenuInitStdGmm"
+            | "ScrCmd_064"
+            | "ScrCmd_068"
+            | "MultiStandardText"
+            | "ListStandardText"
+            | "MultiTouchStandardText" => Some(false),
+            _ => None,
+        }
+    }
+
+    /// Return the ID of the shared menu text archive if `command` adds a menu entry.
+    ///
+    /// Entries only read this archive if [`Self::menu_uses_script_texts`] is `false`
+    /// for the command that started their menu. Returns `None` for commands that do
+    /// not add menu entries.
     pub fn menu_entry_id(command: &str, family: GameFamily) -> Option<u16> {
         match command {
-            "AddMenuEntryImm" | "AddMultiOption" | "MenuItemAdd" | "CreateMultiTouchBox" => {
-                Some(match family {
-                    GameFamily::HGSS => 191,
-                    GameFamily::DP => 321,
-                    GameFamily::Platinum => 361,
-                })
-            }
+            "AddMenuEntryImm"
+            | "AddMenuEntry"
+            | "AddListMenuEntry"
+            | "MenuItemAdd"
+            | "ScrCmd_066"
+            | "ScrCmd_070"
+            | "ScrCmd_559"
+            | "AddMultiOption"
+            | "AddListOption"
+            | "CreateMultiTouchBox" => Some(match family {
+                GameFamily::HGSS => 191,
+                GameFamily::DP => 321,
+                GameFamily::Platinum => 361,
+            }),
             _ => None,
         }
     }

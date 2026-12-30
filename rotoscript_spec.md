@@ -520,7 +520,7 @@ top-level items.
 
 ## 6. String Literals
 
-String literals let you write message text directly as a command argument. The compiler looks up the string in the file's associated text archive, adding it if it does not exist, and substitutes the resulting message index at compile time.
+String literals let you write message text directly as a command argument. The compiler looks up the string in the file's associated text archive, adding it if it does not exist, and substitutes the resulting message index at compile time. Menu entries are the exception: in menus started with a global command such as `InitGlobalTextMenu` or `MenuInitStdGmm`, their text goes to the game's shared menu archive.
 
 ```rotom
 script NPC #1:

@@ -90,6 +90,13 @@ pub fn is_text_slot(command: &str, arg_index: usize, db: Option<&DatabaseV2>) ->
     if command == "MsgBoxExtern" {
         return arg_index == 1;
     }
+    // Menu entries start with their text, but the databases don't mark all of them.
+    // Any game works here: only the archive ID differs between them.
+    if arg_index == 0
+        && uxie::Workspace::menu_entry_id(command, uxie::GameFamily::Platinum).is_some()
+    {
+        return true;
+    }
     if let Some(db) = db
         && let Some(cmd) = db.commands.get(command)
         && let Some(param) = cmd.params.get(arg_index)
@@ -213,8 +220,9 @@ where
 
 /// Resolve archive id for a command argument position.
 ///
-/// `offset` is where the argument starts in the source. Menu entries use the last
-/// menu started before it in `all_items`, or the shared menu texts if there is none.
+/// `offset` is where the argument starts in the source. Menu entries use the archive
+/// of the last menu started before it in `all_items`, or the script's own if there is
+/// none.
 /// Returns `None` if the archive cannot be determined.
 pub fn resolve_archive_id(
     command: &str,
@@ -229,18 +237,16 @@ pub fn resolve_archive_id(
         return resolve_archive_from_first_arg(args, all_items, offset, workspace);
     }
     if let Some(id) = uxie::Workspace::menu_entry_id(command, workspace.family) {
-        // The command that starts a menu decides whether its entries come from
-        // the script's own texts or from the game's shared menu texts.
-        let mut uses_script_texts = false;
+        // The command that starts a menu decides where its texts come from. Entries before
+        // the first one belong to a menu started in a block further down, which the games
+        // only do with the script's own texts.
+        let mut uses_script_texts = true;
         walk_commands(all_items, &mut |stmt| {
             if stmt.span.start < offset
                 && let StatementKind::ScriptCommand { command, .. } = &stmt.node
+                && let Some(value) = uxie::Workspace::menu_uses_script_texts(command)
             {
-                match command.as_str() {
-                    "InitLocalTextMenu" | "MenuInit" => uses_script_texts = true,
-                    "InitGlobalTextMenu" | "MenuInitStdGmm" => uses_script_texts = false,
-                    _ => {}
-                }
+                uses_script_texts = value;
             }
         });
         if !uses_script_texts {

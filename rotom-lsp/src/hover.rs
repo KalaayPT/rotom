@@ -899,14 +899,24 @@ mod tests {
     AddMenuEntryImm 0, 0
     InitGlobalTextMenu 1, 1, 0, 1, VAR_RESULT
     AddMenuEntryImm 0, 0
+    AddMenuEntry 0, 1
+    InitLocalTextListMenu 1, 1, 0, 1, VAR_RESULT
+    AddListMenuEntry 0, 255, 0
 ";
 
-        for (line, expected) in [(1, "Shared text"), (3, "Script text"), (5, "Shared text")] {
+        for (line, expected) in [
+            (1, "Script text"),
+            (3, "Script text"),
+            (5, "Shared text"),
+            (6, "Shared text"),
+            (8, "Script text"),
+        ] {
+            let text = source.lines().nth(line).unwrap();
             let hover = compute_hover(
                 source,
                 LspPosition {
-                    line,
-                    character: 20,
+                    line: line as u32,
+                    character: text.find(" 0").unwrap() as u32 + 1,
                 },
                 Some(&project),
                 Some(&temp.path().join("expanded/scripts/0010.rotom")),
