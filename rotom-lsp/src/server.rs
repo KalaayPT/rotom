@@ -864,9 +864,10 @@ impl LanguageServer for RotomServer {
         };
 
         let project_state = self.project_state_for_uri(uri);
-        let db = project_state.as_ref().map(|state| state.project.db());
+        let project = project_state.as_ref().map(|state| state.project.as_ref());
+        let source_path = uri.to_file_path().ok();
 
-        let hints = compute_inlay_hints(&doc.text, db);
+        let hints = compute_inlay_hints(&doc.text, project, source_path.as_deref());
         if hints.is_empty() {
             Ok(None)
         } else {

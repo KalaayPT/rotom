@@ -43,8 +43,32 @@ pub fn collect_message_refs(
         std::fs::canonicalize(script_path).unwrap_or_else(|_| script_path.to_path_buf());
     let script_name = workspace.script_name(&script_path);
     let map = SourceMap::new(source);
-    let mut refs = Vec::new();
-    walk_commands(&ast.items, &mut |stmt| {
+    resolve_message_args(&ast.items, workspace, db, script_name.as_deref(), constants)
+        .into_iter()
+        .map(|(command, arg, pair)| {
+            let message_ref = MessageRef {
+                script_path: script_path.clone(),
+                line: map.byte_to_position(arg.span.start).line,
+                command: command.to_string(),
+            };
+            (pair, message_ref)
+        })
+        .collect()
+}
+
+/// Find every command argument that points to a message in a text archive.
+///
+/// Returns the command name, the argument, and its `(archive_id, msg_index)`.
+/// Inline strings and IDs that cannot be resolved are left out.
+pub fn resolve_message_args<'a>(
+    items: &'a [Statement],
+    workspace: &uxie::Workspace,
+    db: &DatabaseV2,
+    script_name: Option<&str>,
+    constants: Option<&ConstantDb>,
+) -> Vec<(&'a str, &'a Expression, (u16, u16))> {
+    let mut found = Vec::new();
+    walk_commands(items, &mut |stmt| {
         let StatementKind::ScriptCommand { command, args } = &stmt.node else {
             return;
         };
@@ -55,31 +79,21 @@ pub fn collect_message_refs(
             if !is_text_slot(command, arg_index, Some(db)) {
                 continue;
             }
-            let byte_offset = arg.span.start;
-            let Some((archive_id, msg_index)) = resolve_message_pair(
+            if let Some(pair) = resolve_message_pair(
                 arg,
                 command,
                 args,
-                &ast.items,
-                byte_offset,
+                items,
+                arg.span.start,
                 workspace,
-                script_name.as_deref(),
+                script_name,
                 constants,
-            ) else {
-                continue;
-            };
-            let line = map.byte_to_position(byte_offset).line;
-            refs.push((
-                (archive_id, msg_index),
-                MessageRef {
-                    script_path: script_path.clone(),
-                    line,
-                    command: command.clone(),
-                },
-            ));
+            ) {
+                found.push((command.as_str(), arg, pair));
+            }
         }
     });
-    refs
+    found
 }
 
 /// Determine whether a command argument is a message slot.
@@ -123,7 +137,7 @@ pub fn resolve_message_pair(
     {
         return Some(pair);
     }
-    let msg_index = resolve_message_index(arg, workspace)?;
+    let msg_index = resolve_message_index(arg, workspace, constants)?;
     let archive_id = resolve_archive_id(
         command,
         args,
@@ -184,9 +198,9 @@ pub fn find_command_at_offset(
 }
 
 /// Walk every script command statement in depth-first order.
-pub fn walk_commands<F>(items: &[Statement], f: &mut F)
+pub fn walk_commands<'a, F>(items: &'a [Statement], f: &mut F)
 where
-    F: FnMut(&Statement),
+    F: FnMut(&'a Statement),
 {
     for item in items {
         if matches!(&item.node, StatementKind::ScriptCommand { .. }) {
@@ -355,14 +369,24 @@ pub fn resolve_explicit_u16(expr: &Expression) -> Option<u16> {
     }
 }
 
-fn resolve_message_index(expr: &Expression, workspace: &uxie::Workspace) -> Option<u16> {
+/// Resolve a message argument to its index within its text archive.
+///
+/// Names are looked up in `workspace` first, then in the script's own `constants`,
+/// which hold the message IDs of an included text bank.
+fn resolve_message_index(
+    expr: &Expression,
+    workspace: &uxie::Workspace,
+    constants: Option<&ConstantDb>,
+) -> Option<u16> {
     match &expr.node {
         ExpressionKind::Number(n) => u16::try_from(*n).ok(),
         ExpressionKind::Identifier(id) => {
             if let Some((_, idx)) = workspace.resolve_message_id(id) {
                 Some(idx)
+            } else if let Some(value) = workspace.symbols.resolve_constant(id) {
+                value.try_into().ok()
             } else {
-                workspace.symbols.resolve_constant(id)?.try_into().ok()
+                constants?.get(id)?.try_into().ok()
             }
         }
         _ => None,
