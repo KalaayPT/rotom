@@ -1,0 +1,102 @@
+diff --git a/Makefile b/Makefile
+index 3be97b44d3340c5e992695902f6fa08f2e4f5663..c4874e1c8b52df5473802d72f58bbf5b73f13709 100644
+--- a/Makefile
++++ b/Makefile
+@@ -122,7 +122,9 @@ soulsilver:
+ check: rom
+ 	$(MESON) test -C $(BUILD) --print-errorlogs
+ 
++# rotom scripts can add text, so compile them before the text archive is packed.
+ rom: setup_rom
++	$(NINJA) -C $(BUILD) files/fielddata/script/scr_seq.narc
+ 	$(NINJA) -C $(BUILD) poke$(target_name).$(target_region).nds
+ 
+ target: $(BUILD)/build.ninja
+diff --git a/files/fielddata/script/meson.build b/files/fielddata/script/meson.build
+index 18bd30b03bda29568a2eb934391beb17f60b9bf8..39467f07ebf2d0ae241d0cc20ab34c4f902f1f59 100644
+--- a/files/fielddata/script/meson.build
++++ b/files/fielddata/script/meson.build
+@@ -5,6 +5,23 @@ build_dir = meson.current_build_dir()
+ ############################################################
+ subdir('scr_seq')
+ 
++# Scripts converted to rotom keep their name in the list, but end in .rotom or .json.
++scr_seq_asm = []
++scr_seq_rotom = []
++scr_seq_rotom_bin = []
++foreach script : scr_seq_names
++    source = 'scr_seq' / fs.stem(script)
++    if fs.exists(source + '.rotom')
++        scr_seq_rotom += files(source + '.rotom')
++        scr_seq_rotom_bin += fs.stem(script) + '.bin'
++    elif fs.exists(source + '.json')
++        scr_seq_rotom += files(source + '.json')
++        scr_seq_rotom_bin += fs.stem(script) + '.bin'
++    else
++        scr_seq_asm += files('scr_seq' / script)
++    endif
++endforeach
++
+ scr_seq_gen = generator(
+     makescript_sh,
+     arguments: [
+@@ -25,13 +42,37 @@ scr_seq_gen = generator(
+     output: '@BASENAME@.bin',
+ )
+ 
++scr_seq_bin = []
++if scr_seq_asm.length() > 0
++    scr_seq_bin += scr_seq_gen.process(scr_seq_asm)
++endif
++
++# rotom loads the whole project to compile a script, so it compiles all of them in one run.
++if scr_seq_rotom.length() > 0
++    scr_seq_bin += custom_target(
++        'scr_seq_rotom',
++        output: scr_seq_rotom_bin,
++        build_subdir: 'scr_seq.narc.p',
++        input: scr_seq_rotom,
++        depfile: 'rotom.d',
++        # rotom looks up each map's text bank, which also needs the other two.
++        depends: [text_banks, zone_event_narc, map_matrix_narc],
++        command: [
++            find_program('rotom'),
++            'compile',
++            '--output', '@OUTDIR@',
++            '--depfile', '@DEPFILE@',
++        ],
++    )
++endif
++
+ scr_seq_narc = custom_target(
+     'scr_seq.narc',
+     output: [
+         'scr_seq.narc',
+         'scr_seq.naix',
+     ],
+-    input: scr_seq_gen.process(scr_seq_asm),
++    input: scr_seq_bin,
+     command: [
+         nitroarc_exe,
+         '--create',
+diff --git a/files/fielddata/script/scr_seq/meson.build b/files/fielddata/script/scr_seq/meson.build
+index 1c06e4eab812443ea9a642a7acd4fe8f7febf795..1fd56e90ccb88e8da6a7a4faf092f5b0966c0805 100644
+--- a/files/fielddata/script/scr_seq/meson.build
++++ b/files/fielddata/script/scr_seq/meson.build
+@@ -537,7 +537,7 @@ scr_seq_event_headers = files(
+     'event_W41.h',
+ )
+ 
+-scr_seq_asm = files(
++scr_seq_names = [
+     'scr_seq_0000.s',
+     'scr_seq_0001.s',
+     'scr_seq_0002.s',
+@@ -1503,4 +1503,4 @@ scr_seq_asm = files(
+     'scr_seq_0962_W40.s',
+     'scr_seq_0963_W40R0101.s',
+     'scr_seq_0964_W41.s',
+-)
+\ No newline at end of file
++]
+\ No newline at end of file

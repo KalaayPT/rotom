@@ -24,7 +24,6 @@ pub const LATEST_COMMAND_DATABASE_URL: &str = "https://github.com/DS-Pokemon-Rom
 const ROTOM_DIR: &str = ".rotom";
 const COMMAND_DATABASE_DIR: &str = ".rotom/command_database";
 const STATUS_DIR: &str = ".rotom/status";
-const PLATINUM_PATCH_PATH: &str = ".rotom/pokeplatinum.patch";
 pub(crate) const EMBEDDED_COMMAND_DATABASE_ZIP: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/embedded-command-database.zip"));
 
@@ -32,7 +31,7 @@ pub(crate) const EMBEDDED_COMMAND_DATABASE_ZIP: &[u8] =
 pub struct InitReport {
     pub used_embedded_database: bool,
     pub reused_paths: Vec<&'static str>,
-    /// Whether init changed pokeplatinum's build to compile rotom scripts.
+    /// Whether init changed the decomp's build to compile rotom scripts.
     pub patched_build: bool,
     pub convertible_files_detected: usize,
     pub converted_files: usize,
@@ -56,7 +55,7 @@ struct WorkspaceInfo {
 }
 
 /// Initialize a Rotom project under `root`, downloading or embedding the command database,
-/// writing `rotom.toml`, changing pokeplatinum's build to compile rotom scripts, and
+/// writing `rotom.toml`, changing a decomp's build to compile rotom scripts, and
 /// optionally converting legacy scripts when `options.interactive`.
 #[allow(clippy::too_many_lines)]
 pub fn run_init(root: Option<PathBuf>, options: InitOptions) -> Result<InitReport> {
@@ -156,9 +155,10 @@ pub fn run_init(root: Option<PathBuf>, options: InitOptions) -> Result<InitRepor
     }
 
     let config = load_config(&root)?;
-    let patched_build = matches!(workspace.project_type, ProjectTypeConfig::Decomp)
-        && workspace.game_family == Some(GameFamily::Platinum)
-        && patch_platinum_build(&root)?;
+    let patched_build = match (workspace.project_type, workspace.game_family) {
+        (ProjectTypeConfig::Decomp, Some(family)) => patch_decomp_build(&root, family)?,
+        _ => false,
+    };
     let (convertible_files_detected, converted_files) =
         maybe_convert_existing_sources(&root, &config, interactive)?;
 
@@ -171,27 +171,41 @@ pub fn run_init(root: Option<PathBuf>, options: InitOptions) -> Result<InitRepor
     })
 }
 
-/// Change pokeplatinum's build files so its build compiles rotom scripts.
+/// Change a decomp's build files so its build compiles rotom scripts.
 ///
-/// The patch is also saved to [`PLATINUM_PATCH_PATH`], so it can be applied by
-/// hand or undone. Returns `false` when the build already uses rotom.
-fn patch_platinum_build(root: &Path) -> Result<bool> {
-    let maps_build = root.join("res/field/maps/meson.build");
-    if fs::read_to_string(&maps_build).is_ok_and(|build| build.contains("find_program('rotom')")) {
+/// The patch is also saved to `.rotom`, so it can be applied by hand or undone.
+/// Returns `false` when the build already uses rotom.
+fn patch_decomp_build(root: &Path, family: GameFamily) -> Result<bool> {
+    let (project, patch, patched_file) = match family {
+        GameFamily::HGSS => (
+            "pokeheartgold",
+            include_str!("../../patches/pokeheartgold.patch"),
+            "files/fielddata/script/meson.build",
+        ),
+        GameFamily::Platinum => (
+            "pokeplatinum",
+            include_str!("../../patches/pokeplatinum.patch"),
+            "res/field/maps/meson.build",
+        ),
+        GameFamily::DP => return Ok(false),
+    };
+    if fs::read_to_string(root.join(patched_file))
+        .is_ok_and(|build| build.contains("find_program('rotom')"))
+    {
         return Ok(false);
     }
 
-    let patch = root.join(PLATINUM_PATCH_PATH);
-    fs::write(&patch, include_str!("../../patches/pokeplatinum.patch")).context(IoSnafu {
+    let patch_path = format!("{ROTOM_DIR}/{project}.patch");
+    fs::write(root.join(&patch_path), patch).context(IoSnafu {
         action: "Failed to write",
-        path: patch,
+        path: root.join(&patch_path),
     })?;
     let absolute_root = std::path::absolute(root).context(IoSnafu {
         action: "Failed to resolve",
         path: root,
     })?;
     let output = std::process::Command::new("git")
-        .args(["apply", PLATINUM_PATCH_PATH])
+        .args(["apply", &patch_path])
         .current_dir(root)
         // In a project without its own repository, git would find one further up and
         // skip every file while still reporting success.
@@ -201,12 +215,13 @@ fn patch_platinum_build(root: &Path) -> Result<bool> {
         )
         .output()
         .context(StdIoSnafu {
-            action: "Failed to run git, which rotom needs to change pokeplatinum's build files. Install git and run `rotom init` again",
+            action: "Failed to run git, which rotom needs to change the project's build files. Install git and run `rotom init` again",
         })?;
     if !output.status.success() {
         return PatchBuildSnafu {
+            project,
             details: String::from_utf8_lossy(&output.stderr).trim_end(),
-            patch: PLATINUM_PATCH_PATH,
+            patch: patch_path,
         }
         .fail();
     }
@@ -513,7 +528,9 @@ fn detect_workspace(root: &Path) -> Result<WorkspaceInfo> {
                 uxie::GameFamily::DP => unreachable!("decomp detection should not resolve to DP"),
             };
             let binary_roots = match workspace.family {
-                uxie::GameFamily::HGSS => source_roots.clone(),
+                uxie::GameFamily::HGSS => {
+                    vec!["build/heartgold.us/files/fielddata/script/scr_seq.narc.p".to_string()]
+                }
                 uxie::GameFamily::Platinum => {
                     vec!["build/res/field/maps/scripts.p".to_string()]
                 }

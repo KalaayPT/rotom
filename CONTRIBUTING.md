@@ -11,9 +11,9 @@ The To-Do list in the README can be used as inspiration for what to work on.
   completion, hover, go-to-definition, inlay hints, and code lenses.
 - `uxie/` within the rotom repo handles Gen 4 project/workspace data. If the logic belongs to ROM or
   workspace data access, it probably belongs there instead of rotom.
-- `patches/pokeplatinum.patch` is the change `rotom init` makes to a pokeplatinum project's build
-  files. A weekly CI check fails when it no longer applies to the latest pokeplatinum. To update it,
-  change the files in a pokeplatinum checkout and save the output of `git diff --full-index`.
+- `patches/` holds the changes `rotom init` makes to a decomp project's build files. A weekly CI
+  check fails when one no longer applies to the latest version of its decomp. To update a patch,
+  change the files in a checkout of the decomp and save the output of `git diff --full-index`.
 - [`tree-sitter-rotom`](https://github.com/KalaayPT/tree-sitter-rotom) owns the grammar and highlighting queries used by editors.
 - Editor extensions for VS Code, Zed, and Neovim are thin wrappers around the LSP server and can be found in [`rotom-extensions`](https://github.com/KalaayPT/rotom-extensions).
 

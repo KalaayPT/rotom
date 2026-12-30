@@ -36,7 +36,8 @@ enum Commands {
         #[arg(short, long)]
         input: Option<PathBuf>,
 
-        /// Output binary file or directory (defaults to input path with .bin extension)
+        /// Output binary file or directory (defaults to input path with .bin extension).
+        /// Project mode: directory to use instead of the binary_roots in rotom.toml
         #[arg(short, long)]
         output: Option<PathBuf>,
 
@@ -219,10 +220,10 @@ fn handle_compile_command(
 ) {
     let start = std::time::Instant::now();
     let result = if database.is_none() && input.is_none() {
-        if output.is_some() || decomp_root.is_some() {
+        if decomp_root.is_some() {
             Err(ProjectError::UnsupportedProjectCompileArgs)
         } else {
-            compile_project_mode(force, depfile).and_then(|result| {
+            compile_project_mode(output, force, depfile).and_then(|result| {
                 report_compile_result(&result, json, verbose, Some(start.elapsed()))
                     .map_err(ProjectError::from)?;
                 if result.is_success() {
@@ -312,7 +313,7 @@ fn handle_init_command(root: Option<&std::path::Path>, non_interactive: bool) {
 
             if report.patched_build {
                 println!(
-                    "Changed pokeplatinum's build files to compile .rotom scripts. `rotom` has to be on your PATH when you build."
+                    "Changed the project's build files to compile .rotom scripts. `rotom` has to be on your PATH when you build."
                 );
             }
 

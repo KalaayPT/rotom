@@ -45,7 +45,7 @@ Rotom provides a complete compiler toolchain for the Gen 4 Pokémon scripting en
 - **Full legacy tool support:** DSPRE `.script` and Decomp `.s` translation/conversion layer
 - **JSON Levelscripts:** levelscripts now exist in declarative JSON format
 - **Byte-Matching Compilation:** de- and compilation preserve all semantics and oddities from original script files.
-- **Decomp integration** - Automatically loads constants from your pokeplatinum/pokediamond headers/jsons
+- **Decomp integration** - Automatically loads constants from your pokeplatinum/pokeheartgold headers/jsons
 - **Fall-through semantics** - Preserves the game engine's organization where scripts flow into each other
 - **Decompiler** - Disassemble binary scripts back to source (normal scripts to `.rotom`, levelscripts to JSON)
 - **Editor support** - LSP support and editor integrations for diagnostics, completion, hover, go-to-definition, inlay hints, syntax highlighting, etc. (see [Editor Support](./INSTALL.md#editor-support))

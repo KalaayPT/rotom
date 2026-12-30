@@ -1209,11 +1209,21 @@ impl Workspace {
     /// The directory a decomp project is built in.
     ///
     /// pokeheartgold has one for each game version. Their texts are the same,
-    /// so this always uses HeartGold's, which a plain `make` builds.
+    /// so this uses HeartGold's, which a plain `make` builds. When SoulSilver's
+    /// build runs rotom, HeartGold's can be missing, so it uses its own. Ninja
+    /// runs commands in the directory it builds in.
     pub(crate) fn decomp_build_dir(root: &Path) -> PathBuf {
+        let build = root.join("build");
         match Self::detect_decomp_game(root).1 {
-            GameFamily::HGSS => root.join("build/heartgold.us"),
-            GameFamily::DP | GameFamily::Platinum => root.join("build"),
+            GameFamily::HGSS => {
+                let soulsilver = build.join("soulsilver.us");
+                if std::env::current_dir().is_ok_and(|dir| dir == soulsilver) {
+                    soulsilver
+                } else {
+                    build.join("heartgold.us")
+                }
+            }
+            GameFamily::DP | GameFamily::Platinum => build,
         }
     }
 

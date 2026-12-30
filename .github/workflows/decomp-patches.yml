@@ -1,0 +1,26 @@
+name: Decomp Patches
+
+# `rotom init` applies these patches to decomp projects. Runs on a schedule
+# because they break when a decomp changes, not when rotom does.
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["patches/**"]
+  pull_request:
+    paths: ["patches/**"]
+
+jobs:
+  check:
+    name: Applies to the latest ${{ matrix.decomp }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        decomp: [pokeplatinum, pokeheartgold]
+    steps:
+      - uses: actions/checkout@v4
+      - run: git clone --depth 1 https://github.com/pret/${{ matrix.decomp }}.git
+      - run: git -C ${{ matrix.decomp }} apply --check --verbose ../patches/${{ matrix.decomp }}.patch

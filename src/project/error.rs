@@ -33,12 +33,13 @@ pub enum ProjectError {
     SerializeConfig { source: toml::ser::Error },
 
     #[snafu(display(
-        "rotom's change to pokeplatinum's build files could not be applied, so `make` would not compile .rotom scripts:\n{details}\n\
+        "rotom's change to {project}'s build files could not be applied, so `make` would not compile .rotom scripts:\n{details}\n\
          Run `git apply --3way {patch}` in the project, resolve the conflicts, then run `rotom init` again"
     ))]
     PatchBuild {
+        project: &'static str,
         details: String,
-        patch: &'static str,
+        patch: String,
     },
 
     #[snafu(display("Failed to serialize JSON: {source}"))]
@@ -88,7 +89,9 @@ pub enum ProjectError {
     #[snafu(display("Could not find rotom.toml in the current directory or any parent directory"))]
     ProjectRootNotFound,
 
-    #[snafu(display("--output and --decomp-root are not supported in project compile mode"))]
+    #[snafu(display(
+        "--decomp-root only works together with --database and --input. Leave it out to compile the project you are in"
+    ))]
     UnsupportedProjectCompileArgs,
 
     #[snafu(display("--output is not supported in project decompile mode"))]

@@ -9,7 +9,7 @@ Before changing a project build, make a backup!
 - [Install Binaries](#install-binaries)
 - [Project Setup](#project-setup)
   - [DSPRE Projects](#dspre-projects)
-  - [pokeplatinum Decomp](#pokeplatinum-decomp)
+  - [pokeplatinum and pokeheartgold Decomps](#pokeplatinum-and-pokeheartgold-decomps)
   - [hg-engine Projects](#hg-engine-projects)
 - [Editor Support](#editor-support)
 - [Building From Source](#building-from-source)
@@ -53,10 +53,10 @@ rotom decompile
 After setup, open any `.rotom` file in your editor. The language server will pick
 up the project automatically if you have the rotom extension installed and `rotom-lsp` is on your `PATH`.
 
-### pokeplatinum Decomp
+### pokeplatinum and pokeheartgold Decomps
 
 > [!IMPORTANT]
-> If at all possible, please try to update your pokeplatinum fork to the latest version.
+> If at all possible, please try to update your fork to the latest version.
 > Some commands may not work correctly with older versions, as they have been renamed or updated.
 
 Build the project once with `make`, then run this in the project root:
@@ -67,7 +67,7 @@ rotom convert
 ```
 
 `rotom init` detects the project type, downloads the command database, and changes
-a few of pokeplatinum's build files so that `make` compiles `.rotom` scripts too.
+a few of the decomp's build files so that `make` compiles `.rotom` scripts too.
 If your fork changed the same lines, it tells you how to apply the changes by hand.
 `rotom convert` translates all `.s` scripts to `.rotom` and backs up the originals
 under `.rotom/backups/`.
@@ -77,6 +77,9 @@ builds the project.
 
 If you use git, commit `.rotom/command_database` along with `rotom.toml`, the scripts
 and the changed build files. A fresh clone can't be built without it.
+
+In pokeheartgold, a new script also needs an entry in
+`files/fielddata/script/scr_seq/meson.build`, just like a new `.s` file.
 
 ### hg-engine Projects
 

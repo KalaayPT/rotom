@@ -45,8 +45,11 @@ use common::fixture_setup::{
 /// Where rotom writes compiled Platinum decomp scripts.
 const PLATINUM_BINARY_ROOT: &str = "build/res/field/maps/scripts.p";
 
-/// Where rotom writes compiled `HeartGold` decomp scripts, next to their sources.
-const HEARTGOLD_BINARY_ROOT: &str = "files/fielddata/script/scr_seq";
+/// Where rotom writes compiled `HeartGold` decomp scripts.
+const HEARTGOLD_BINARY_ROOT: &str = "build/heartgold.us/files/fielddata/script/scr_seq.narc.p";
+
+/// Where the `HeartGold` decomp keeps its script sources.
+const HEARTGOLD_SOURCE_ROOT: &str = "files/fielddata/script/scr_seq";
 
 // ── CLI helpers ────────────────────────────────────────────────────────────────
 
@@ -110,6 +113,28 @@ fn assert_processed(stdout: &str, minimum: usize, phase: &str) {
         "{phase} processed only {processed} file(s), expected at least {minimum}; \
          the round-trip check would be vacuous\n{stdout}"
     );
+}
+
+/// Run a decomp's build command in `project` and return its output.
+fn run_build(project: &Path, command: &[&str]) -> String {
+    // Meson finds rotom through PATH.
+    let rotom_dir = Path::new(env!("CARGO_BIN_EXE_rotom")).parent().unwrap();
+    let mut path = std::ffi::OsString::from(rotom_dir);
+    path.push(":");
+    path.push(std::env::var_os("PATH").unwrap_or_default());
+    let output = Command::new(command[0])
+        .args(&command[1..])
+        .current_dir(project)
+        .env("PATH", &path)
+        .output()
+        .unwrap_or_else(|error| panic!("Failed to run {command:?}: {error}"));
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert!(
+        output.status.success(),
+        "{command:?} failed:\n{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    stdout
 }
 
 fn copy_fixture(src: &Path, dst: &Path) {
@@ -509,29 +534,15 @@ fn test_platinum_decomp_builds_after_conversion() {
     run_rotom(&["init", "--non-interactive"], &project).expect("init failed");
     run_rotom(&["convert", "--non-interactive"], &project).expect("conversion failed");
 
-    // Meson finds rotom through PATH.
-    let rotom_dir = Path::new(env!("CARGO_BIN_EXE_rotom")).parent().unwrap();
-    let mut path = std::ffi::OsString::from(rotom_dir);
-    path.push(":");
-    path.push(std::env::var_os("PATH").unwrap_or_default());
-    let run = |command: &[&str]| {
-        let output = Command::new(command[0])
-            .args(&command[1..])
-            .current_dir(&project)
-            .env("PATH", &path)
-            .output()
-            .unwrap_or_else(|error| panic!("Failed to run {command:?}: {error}"));
-        assert!(
-            output.status.success(),
-            "{command:?} failed:\n{}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
+    let build_maps = || {
+        run_build(
+            &project,
+            &["ninja", "-C", "build", "res/field/maps/mapbuild.stamp"],
         );
     };
-    let build_maps = || run(&["ninja", "-C", "build", "res/field/maps/mapbuild.stamp"]);
 
     std::fs::remove_dir_all(project.join("build")).expect("remove build failed");
-    run(&["make", "build/build.ninja"]);
+    run_build(&project, &["make", "build/build.ninja"]);
     build_maps();
     for file in ["scr_seq.narc", "headers.h", "zone_event.narc"] {
         assert!(
@@ -602,7 +613,7 @@ fn test_platinum_decomp_builds_after_conversion() {
 /// Pokeheartgold: init → convert (.s → .rotom/.json) → compile → verify hashes
 /// → write texts in scripts.
 ///
-/// Binary output: `.bin` files alongside source in `files/fielddata/script/scr_seq/`.
+/// Binary output: `.bin` files under `build/heartgold.us/files/fielddata/script/scr_seq.narc.p/`.
 /// Known hashes: vendored SHA-256 manifest of pokeheartgold compiled binaries.
 #[test]
 fn test_lifecycle_heartgold_decomp() {
@@ -623,7 +634,7 @@ fn test_lifecycle_heartgold_decomp() {
         ("scr_seq_0842_T20", "msg_0542_T20"),
         ("scr_seq_0003", "msg_0040"),
     ] {
-        let script_path = project.join(format!("{HEARTGOLD_BINARY_ROOT}/{script}.rotom"));
+        let script_path = project.join(format!("{HEARTGOLD_SOURCE_ROOT}/{script}.rotom"));
         let source = std::fs::read_to_string(&script_path).unwrap();
         let old = format!("NPCMsg {archive}_");
         assert!(
@@ -645,6 +656,84 @@ fn test_lifecycle_heartgold_decomp() {
             .unwrap_or_else(|| panic!("{archive} is missing the text from {script}"));
         assert_eq!(messages[index]["id"], format!("{archive}_{index:05}"));
     }
+}
+
+/// Pokeheartgold: init (patches the build) → build → convert → build again with
+/// pokeheartgold's own build system → compare the script archives of both builds.
+///
+/// Then change a constant and write a text in a script. The build has to notice both,
+/// and also the text rotom adds to pokeheartgold's own text files.
+///
+/// This builds `SoulSilver` without a `HeartGold` build next to it, because rotom has to
+/// use the files of the version being built.
+#[test]
+fn test_heartgold_decomp_builds_after_conversion() {
+    const BUILD: &str = "build/soulsilver.us";
+    const SCRIPTS: &str = "files/fielddata/script/scr_seq.narc";
+    const TEXTS: &str = "files/msgdata/msg.narc";
+
+    ensure_decomp_fixtures();
+    let project = persistent_test_dir("build_heartgold_decomp");
+    copy_fixture(&fixture_root().join("decomp/pokeheartgold"), &project);
+    let build = |target: &str| {
+        run_build(&project, &["ninja", "-C", BUILD, target]);
+        std::fs::read(project.join(BUILD).join(target)).unwrap()
+    };
+    let edit = |file: &str, old: &str, new: &str| {
+        let path = project.join(file);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains(old), "{file} has no {old:?}");
+        std::fs::write(&path, text.replacen(old, new, 1)).unwrap();
+    };
+
+    run_rotom(&["init", "--non-interactive"], &project).expect("init failed");
+    run_build(
+        &project,
+        &[
+            "make",
+            "GAME_VERSION=SOULSILVER",
+            &format!("{BUILD}/build.ninja"),
+        ],
+    );
+    let original = build(SCRIPTS);
+
+    run_rotom(&["convert", "--non-interactive"], &project).expect("conversion failed");
+    std::fs::remove_dir_all(project.join("build/heartgold.us")).expect("remove build failed");
+    let converted = build(SCRIPTS);
+    assert!(
+        converted == original,
+        "the scripts rotom compiled differ from the assembled ones"
+    );
+
+    edit(
+        "include/constants/flags.h",
+        "#define FLAG_HIDE_NEW_BARK_RIVAL ",
+        "#define FLAG_HIDE_NEW_BARK_RIVAL 1 //",
+    );
+    assert!(
+        build(SCRIPTS) != converted,
+        "the build did not recompile scripts after a constant changed"
+    );
+
+    let texts = build(TEXTS);
+    edit(
+        &format!("{HEARTGOLD_SOURCE_ROOT}/scr_seq_0842_T20.rotom"),
+        "NPCMsg msg_0542_T20_",
+        "NPCMsg \"Written in a script\"\n    NPCMsg msg_0542_T20_",
+    );
+    build(SCRIPTS);
+    assert!(
+        build(TEXTS) != texts,
+        "the build did not add a text written in a script"
+    );
+
+    // Adding the text changed files that scripts depend on.
+    build(SCRIPTS);
+    let output = run_build(&project, &["ninja", "-C", BUILD, SCRIPTS, TEXTS]);
+    assert!(
+        output.contains("no work to do"),
+        "the build never finishes:\n{output}"
+    );
 }
 
 /// Verify a Platinum binary round trip in its own checksum-verified fixture copy.

@@ -565,6 +565,20 @@ pub fn convert_project(
 
     if !options.dry_run {
         seed_convert_quirks(root, config, &quirks_to_seed)?;
+
+        // pokeheartgold's build decides which scripts rotom compiles when Meson
+        // sets it up. Meson only does that again if one of its files changed.
+        let script_build = root.join("files/fielddata/script/meson.build");
+        if script_build.exists() {
+            fs::File::options()
+                .append(true)
+                .open(&script_build)
+                .and_then(|file| file.set_modified(std::time::SystemTime::now()))
+                .context(IoSnafu {
+                    action: "Failed to update the modification time of",
+                    path: script_build,
+                })?;
+        }
     }
 
     Ok(ConvertReport {

@@ -12,11 +12,23 @@ use super::init::{InitOptions, InitReport, run_init};
 
 /// Compile the project that contains the current directory.
 ///
-/// `force` rebuilds unchanged files too. `depfile` is where to write the
-/// project's dependencies for a build system.
-pub fn compile_mode(force: bool, depfile: Option<&Path>) -> Result<BatchCompileResult> {
+/// `output_dir` replaces the `binary_roots` in `rotom.toml`. `force` rebuilds
+/// unchanged files too. `depfile` is where to write the project's dependencies
+/// for a build system.
+pub fn compile_mode(
+    output_dir: Option<&Path>,
+    force: bool,
+    depfile: Option<&Path>,
+) -> Result<BatchCompileResult> {
     let root = resolve_project_root(None)?;
-    let config = load_config(&root)?;
+    let mut config = load_config(&root)?;
+    if let Some(output_dir) = output_dir {
+        let output_dir = std::path::absolute(output_dir).context(IoSnafu {
+            action: "Failed to resolve",
+            path: output_dir,
+        })?;
+        config.paths.binary_roots = vec![output_dir.to_string_lossy().into_owned()];
+    }
     let result = compile_project(&root, &config, force)?;
     if let Some(depfile) = depfile {
         write_depfile(depfile, &root, &result.inputs)?;

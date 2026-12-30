@@ -723,11 +723,13 @@ fn collect_project_compile_work(
         })?;
 
         for input in files {
+            // A decomp's build assembles these itself.
+            if workspace.project_type == uxie::ProjectType::Decomp
+                && input.extension().is_some_and(|extension| extension == "s")
+            {
+                continue;
+            }
             let output = if workspace.is_platinum_decomp() {
-                // The decomp's build assembles these itself.
-                if input.extension().is_some_and(|extension| extension == "s") {
-                    continue;
-                }
                 // Map folders also hold JSON files that are not scripts.
                 let Some(name) = workspace.script_name(&input) else {
                     continue;
@@ -1811,32 +1813,6 @@ mod tests {
 
         assert!(result.failures.is_empty(), "{:?}", result.failures);
         assert_eq!(result.successes.len(), 1);
-    }
-
-    #[test]
-    fn compile_project_compiles_s_files_with_required_local_includes() {
-        let dir = tempdir().unwrap();
-        let root = dir.path();
-        // HGSS, since pokeplatinum's own build assembles `.s` files.
-        let source_root = root.join("files/fielddata/script/scr_seq");
-        fs::create_dir_all(&source_root).unwrap();
-        let msgdata = root.join("build/heartgold.us/files/msgdata");
-        fs::create_dir_all(&msgdata).unwrap();
-        fs::write(msgdata.join("msg.naix"), "").unwrap();
-        fs::write(
-            source_root.join("scr_seq_0001.s"),
-            "#define LOCAL_CONST 1\n#define LOCAL_ALIAS LOCAL_CONST\n\n    ScriptEntry Test\n    ScriptEntryEnd\n\nTest:\n    End\n",
-        )
-        .unwrap();
-
-        let mut config = decomp_project_config();
-        config.paths.source_roots = vec!["files/fielddata/script/scr_seq".to_string()];
-        config.paths.binary_roots = config.paths.source_roots.clone();
-
-        let result = compile_project(root, &config, false).unwrap();
-
-        assert_eq!(result.successes.len(), 1);
-        assert!(result.failures.is_empty());
     }
 
     #[test]
