@@ -23,7 +23,7 @@ use tower_lsp::{Client, LanguageServer};
 
 use crate::code_lens::{
     build_message_code_lens, collect_global_script_refs, compute_script_code_lens,
-    is_message_archive_uri, is_rotom_script_uri,
+    is_message_archive_path, is_message_archive_uri, is_rotom_script_uri,
 };
 use crate::completions::compute_completions;
 use crate::diagnostics::compute_diagnostics;
@@ -119,6 +119,17 @@ impl RotomServer {
         Some(project_root)
     }
 
+    /// Forget the loaded texts if `path` is a text archive of a loaded project.
+    fn unload_text_archive(&self, path: &std::path::Path) {
+        if is_message_archive_path(path)
+            && let Some(project_root) = find_project_root(path)
+            && let Some(state) = self.projects.get(&project_root)
+            && let Some(workspace) = state.project.workspace()
+        {
+            workspace.unload_text_archive(path);
+        }
+    }
+
     /// Reschedule diagnostics for open Rotoscript documents in one project.
     fn publish_project_diagnostics(&self, project_root: &std::path::Path) {
         for uri in self.documents.uris() {
@@ -180,7 +191,8 @@ impl RotomServer {
         false
     }
 
-    /// Register project inputs whose changes should clear cached database, config, and constants.
+    /// Register project inputs whose changes should clear cached database, config, constants,
+    /// and texts.
     fn watched_file_registrations() -> Vec<Registration> {
         let watch_kind = Some(WatchKind::Create | WatchKind::Change | WatchKind::Delete);
         let watchers = [
@@ -194,6 +206,9 @@ impl RotomServer {
             "**/include/**/*.{h,inc,json}",
             "**/generated/**/*.{h,inc,json}",
             "**/*.{rotom,s,script}",
+            "**/textArchives/*.json",
+            "**/res/text/*.json",
+            "**/msgdata/msg/*.json",
         ]
         .into_iter()
         .map(|pattern| FileSystemWatcher {
@@ -791,6 +806,7 @@ impl LanguageServer for RotomServer {
         let Some(path) = uri.to_file_path().ok() else {
             return;
         };
+        self.unload_text_archive(&path);
         if Self::should_invalidate_project_state(&path)
             && let Some(project_root) = self.invalidate_project_for_path(&path)
         {
@@ -817,6 +833,7 @@ impl LanguageServer for RotomServer {
                 let Ok(path) = change.uri.to_file_path() else {
                     continue;
                 };
+                self.unload_text_archive(&path);
                 if Self::should_invalidate_project_state(&path)
                     && let Some(project_root) = self.invalidate_project_for_path(&path)
                 {
@@ -1334,6 +1351,9 @@ mod tests {
                 "**/include/**/*.{h,inc,json}",
                 "**/generated/**/*.{h,inc,json}",
                 "**/*.{rotom,s,script}",
+                "**/textArchives/*.json",
+                "**/res/text/*.json",
+                "**/msgdata/msg/*.json",
             ]
         );
     }

@@ -400,6 +400,22 @@ impl Workspace {
         Ok(())
     }
 
+    /// Forget the texts loaded from the archive file at `path`, so that the next lookup
+    /// reads them from disk again.
+    ///
+    /// Does nothing if that file is not loaded.
+    pub fn unload_text_archive(&self, path: &Path) {
+        self.text_archive_paths.retain(|id, loaded_path| {
+            if loaded_path != path {
+                return true;
+            }
+            self.message_cache.remove(id);
+            self.message_ids
+                .retain(|_, (archive_id, _)| archive_id != id);
+            false
+        });
+    }
+
     /// Ensure archive `archive_id` is loaded into the message cache.
     ///
     /// Callers that need the warm guarantee (e.g. the warm step in
@@ -2880,6 +2896,24 @@ mod tests {
 
         assert!(ws.message_cache.contains_key(&199));
         assert_eq!(ws.message_cache.get(&199).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn unloaded_archive_is_read_from_disk_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let archives = dir.path().join("expanded/textArchives");
+        std::fs::create_dir_all(&archives).unwrap();
+        let path = archives.join("0199.json");
+        std::fs::write(&path, r#"{"messages":[{"id":"old_id","en_US":"old"}]}"#).unwrap();
+        let ws = Workspace::new(dir.path().to_path_buf(), Game::Platinum);
+        assert_eq!(ws.read_message(199, 0).as_deref(), Some("old"));
+
+        std::fs::write(&path, r#"{"messages":[{"id":"new_id","en_US":"new"}]}"#).unwrap();
+        ws.unload_text_archive(&path);
+
+        assert_eq!(ws.read_message(199, 0).as_deref(), Some("new"));
+        assert_eq!(ws.resolve_message_id("old_id"), None);
+        assert_eq!(ws.resolve_message_id("new_id"), Some((199, 0)));
     }
 
     #[test]
