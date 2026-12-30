@@ -11,7 +11,7 @@ use rotom::compiler::{
 };
 use rotom::database::{Command, ConstantDb, DatabaseV2};
 
-use crate::message_refs::{find_command_at_offset, is_text_slot, resolve_archive_id};
+use crate::message_refs::{find_command_at_offset, resolve_message_pair};
 use crate::util::parse_source;
 
 /// Produces an LSP hover response for the symbol at `position` in `source`.
@@ -158,7 +158,6 @@ pub fn compute_hover(
         append_message_text(
             &mut content,
             byte_offset,
-            value,
             ast.as_ref(),
             workspace,
             script_file_name,
@@ -208,7 +207,6 @@ pub fn compute_hover(
         append_message_text(
             &mut content,
             byte_offset,
-            value_int,
             Some(ast),
             workspace,
             script_file_name,
@@ -240,7 +238,6 @@ pub fn compute_hover(
         append_message_text(
             &mut content,
             byte_offset,
-            num,
             ast.as_ref(),
             workspace,
             script_file_name,
@@ -297,14 +294,12 @@ fn append_global_script_info(
 
 /// Appends archive message text to `content` when the cursor is on a text slot.
 ///
-/// Finds the text from the source position, message index, and project data.
+/// Finds the text from the source position and project data.
 /// Keeps control markers visible, with line breaks after `\n` and `\f`
 /// and a blank line after `\r`.
-#[allow(clippy::too_many_arguments)]
 fn append_message_text(
     content: &mut String,
     byte_offset: usize,
-    msg_index: i32,
     ast: Option<&ScriptFile>,
     workspace: Option<&uxie::Workspace>,
     script_file_name: Option<&str>,
@@ -313,15 +308,9 @@ fn append_message_text(
 ) {
     let Some(ast) = ast else { return };
     let Some(workspace) = workspace else { return };
-    let Some(text) = resolve_message_text(
-        byte_offset,
-        msg_index,
-        ast,
-        workspace,
-        script_file_name,
-        db,
-        constants,
-    ) else {
+    let Some(text) =
+        resolve_message_text(byte_offset, ast, workspace, script_file_name, db, constants)
+    else {
         return;
     };
     // An explicit text language prevents editors from highlighting dialogue as
@@ -351,12 +340,10 @@ fn append_message_text(
     let _ = write!(content, "»\n> {fence}");
 }
 
-/// Determine the archive ID and fetch the message text for the hovered
-/// argument, or return `None` if this position does not correspond to a
-/// message index.
+/// Fetch the message text for the argument at `byte_offset`, or return `None`
+/// if it is not a message ID. May load a text archive from disk into `workspace`.
 fn resolve_message_text(
     byte_offset: usize,
-    msg_index: i32,
     ast: &ScriptFile,
     workspace: &uxie::Workspace,
     script_file_name: Option<&str>,
@@ -365,22 +352,18 @@ fn resolve_message_text(
 ) -> Option<String> {
     let (command, args, arg_index) = find_command_at_offset(&ast.items, byte_offset)?;
 
-    // Guard: cursor must be on a text slot parameter.
-    if !is_text_slot(command, arg_index, db) {
-        return None;
-    }
-
-    let archive_id = resolve_archive_id(
+    let (archive_id, msg_index) = resolve_message_pair(
         command,
         args,
+        arg_index,
         &ast.items,
-        byte_offset,
         workspace,
+        db,
         script_file_name,
         constants,
     )?;
 
-    workspace.read_message(archive_id, msg_index as u16)
+    workspace.read_message(archive_id, msg_index)
 }
 
 /// Returns `expr` as hover text. Does not change the expression.
@@ -420,7 +403,10 @@ fn format_expr(expr: &rotom::compiler::ast::Expression) -> String {
     }
 }
 
-fn find_alias_in_items(
+/// Find the alias named `word` in `items` and the blocks inside them.
+///
+/// Returns its value and name, or `None` if there is no such alias.
+pub fn find_alias_in_items(
     items: &[Statement],
     word: &str,
 ) -> Option<(rotom::compiler::ast::Expression, String)> {

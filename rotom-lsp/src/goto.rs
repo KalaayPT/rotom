@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use tower_lsp::lsp_types::{GotoDefinitionResponse, Location, Position as LspPosition, Range, Url};
 
 use rotom::compiler::{
@@ -6,13 +8,14 @@ use rotom::compiler::{
 };
 
 use crate::hover::extract_word;
-use crate::message_refs::{find_command_at_offset, is_text_slot, resolve_archive_id};
+use crate::message_refs::{find_command_at_offset, resolve_message_pair};
 use crate::util::{byte_span_to_location, parse_source};
 
 /// Produce an LSP go-to-definition response for the symbol under the cursor.
 ///
 /// Resolves cross-file global script references first, then local definitions
-/// and message archive entries.
+/// and message archive entries. May load text archives from disk into the
+/// project's workspace.
 pub fn compute_goto_definition(
     source: &str,
     position: tower_lsp::lsp_types::Position,
@@ -49,7 +52,6 @@ pub fn compute_goto_definition(
     }
 
     let workspace = project.and_then(|project| project.workspace());
-    let db = project.map(rotom::ProjectContext::db);
 
     if let Some((_, word)) = word {
         if let Some(stmt) = find_definition(&ast.items, &word) {
@@ -58,76 +60,49 @@ pub fn compute_goto_definition(
             )));
         }
 
-        // Try message ID lookup via the public Workspace accessor.
-        if let Some(ws) = workspace
-            && let Some((archive_id, msg_index)) = ws.resolve_message_id(&word)
-            && let Some(path) = ws.cached_text_archive_path(archive_id)
-        {
-            let location = json_message_location(&path, msg_index as usize)
-                .unwrap_or_else(|| file_start_location(&path));
-            return Some(GotoDefinitionResponse::Scalar(location));
+        if let (Some(project), Some(ws)) = (project, workspace) {
+            // Message names are only known once their archive is loaded.
+            if let Some(archive_id) =
+                script_file_name.and_then(|name| ws.text_archive_for_script_file(name))
+            {
+                let _ = ws.ensure_archive_loaded(archive_id);
+            }
+            let mut file_constants = None;
+            if let Some(script_dir) = uri.to_file_path().ok().as_deref().and_then(Path::parent)
+                && (source.contains("#include") || source.contains("#define"))
+            {
+                let mut constants = project.project_constants().clone();
+                let _ = constants.apply_directives(script_dir, source, &ast.items);
+                file_constants = Some(constants);
+            }
+            let constants = file_constants
+                .as_ref()
+                .unwrap_or_else(|| project.project_constants());
+            let message = find_command_at_offset(&ast.items, byte_offset)
+                .and_then(|(command, args, arg_index)| {
+                    resolve_message_pair(
+                        command,
+                        args,
+                        arg_index,
+                        &ast.items,
+                        ws,
+                        Some(project.db()),
+                        script_file_name,
+                        Some(constants),
+                    )
+                })
+                .or_else(|| ws.resolve_message_id(&word));
+            if let Some((archive_id, msg_index)) = message
+                && let Some(path) = ws.cached_text_archive_path(archive_id)
+            {
+                let location = json_message_location(&path, msg_index as usize)
+                    .unwrap_or_else(|| file_start_location(&path));
+                return Some(GotoDefinitionResponse::Scalar(location));
+            }
         }
     }
 
-    // Numeric literal in a text slot: jump directly to that message index.
-    if let Some(ws) = workspace
-        && let Some(msg_index) = extract_numeric_literal_at_offset(source, byte_offset)
-            .and_then(|n| u16::try_from(n).ok())
-        && let Some((command, args, arg_index)) = find_command_at_offset(&ast.items, byte_offset)
-        && is_text_slot(command, arg_index, db)
-        && let Some(archive_id) = resolve_archive_id(
-            command,
-            args,
-            &ast.items,
-            byte_offset,
-            ws,
-            script_file_name,
-            None,
-        )
-        && let Some(path) = ws.cached_text_archive_path(archive_id)
-    {
-        let location = json_message_location(&path, msg_index as usize)
-            .unwrap_or_else(|| file_start_location(&path));
-        return Some(GotoDefinitionResponse::Scalar(location));
-    }
-
     None
-}
-
-/// Extract a decimal or hexadecimal literal around the byte offset.
-fn extract_numeric_literal_at_offset(source: &str, byte_offset: usize) -> Option<i32> {
-    let bytes = source.as_bytes();
-    if bytes.is_empty() {
-        return None;
-    }
-
-    let mut start = byte_offset.min(bytes.len());
-    while start > 0 && is_numeric_token_char(bytes[start - 1] as char) {
-        start -= 1;
-    }
-
-    let mut end = byte_offset.min(bytes.len());
-    while end < bytes.len() && is_numeric_token_char(bytes[end] as char) {
-        end += 1;
-    }
-
-    if start >= end {
-        return None;
-    }
-
-    let token = &source[start..end];
-    if let Some(hex) = token
-        .strip_prefix("0x")
-        .or_else(|| token.strip_prefix("0X"))
-    {
-        i32::from_str_radix(hex, 16).ok()
-    } else {
-        token.parse::<i32>().ok()
-    }
-}
-
-fn is_numeric_token_char(c: char) -> bool {
-    c.is_ascii_hexdigit() || c == 'x' || c == 'X'
 }
 
 /// Recursively walk statements looking for a definition whose name matches `word`.
@@ -323,6 +298,83 @@ mod tests {
                 panic!("expected scalar goto location at offset {offset}");
             };
             assert!(location.uri.as_str().contains("0199.json"));
+        }
+    }
+
+    /// Every way to write a message must open its text, also before anything else has
+    /// loaded the archive. The included header has outdated numbers for the names, as
+    /// built headers do after a message was added.
+    #[test]
+    fn goto_opens_message_texts_without_loaded_archives() {
+        let temp = tempfile::tempdir().unwrap();
+        let archives = temp.path().join("expanded/textArchives");
+        let scripts = temp.path().join("expanded/scripts");
+        std::fs::create_dir_all(&archives).unwrap();
+        std::fs::create_dir_all(&scripts).unwrap();
+        for (path, text) in [
+            (
+                archives.join("0010.json"),
+                "{\"messages\": [\n{\"id\": \"new\"},\n{\"id\": \"greeting\"}\n]}",
+            ),
+            (
+                archives.join("0361.json"),
+                "{\"messages\": [\n{\"id\": \"new_shared\"},\n{\"id\": \"shared\"}\n]}",
+            ),
+            (
+                scripts.join("texts.h"),
+                "#define greeting 0\n#define shared 0\n",
+            ),
+        ] {
+            std::fs::write(path, text).unwrap();
+        }
+        let source = "#include \"texts.h\"
+#define NUMBER 1
+script Test #1:
+    Message greeting
+    Message NUMBER
+    Message 1
+    SetVar VAR_RESULT, greeting
+    Menu(greeting -> Test)
+    MenuGlobal((0, shared) -> Test)
+";
+        let uri = Url::from_file_path(scripts.join("0010.rotom")).unwrap();
+
+        for (line, word, archive) in [
+            (3, "greeting", "0010.json"),
+            (4, "NUMBER", "0010.json"),
+            (5, "1", "0010.json"),
+            (6, "greeting", "0010.json"),
+            (7, "greeting", "0010.json"),
+            (8, "shared", "0361.json"),
+        ] {
+            let mut workspace = uxie::Workspace::new(temp.path().to_path_buf(), Game::Platinum);
+            workspace.global_script_table =
+                uxie::script_file::GlobalScriptTable::from_entries(vec![
+                    uxie::script_file::GlobalScriptEntry::new(2000, 10, 10, "Test"),
+                ]);
+            let mut constants = ConstantDb::new();
+            constants.load_decomp_symbols(temp.path(), uxie::SymbolTable::new());
+            let project = test_project_context(
+                workspace,
+                &DatabaseV2::test_platinum_path(),
+                rotom::GameFamily::Platinum,
+                constants,
+            );
+            let character = source.lines().nth(line).unwrap().find(word).unwrap();
+
+            let result = compute_goto_definition(
+                source,
+                Position::new(line as u32, character as u32),
+                &uri,
+                Some(&project),
+                Some("0010"),
+            );
+
+            let Some(GotoDefinitionResponse::Scalar(location)) = result else {
+                panic!("expected the text of line {line}");
+            };
+            assert!(location.uri.path().ends_with(archive), "line {line}");
+            assert_eq!(location.range.start.line, 2, "line {line}");
         }
     }
 

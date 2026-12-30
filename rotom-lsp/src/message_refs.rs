@@ -1,4 +1,7 @@
-use std::path::{Path, PathBuf};
+use std::{
+    iter,
+    path::{Path, PathBuf},
+};
 
 use rotom::compiler::{
     ast::{Expression, ExpressionKind, Statement, StatementKind},
@@ -6,6 +9,7 @@ use rotom::compiler::{
 };
 use rotom::database::{ConstantDb, DatabaseV2, ParamType};
 
+use crate::hover::find_alias_in_items;
 use crate::util::parse_source;
 
 /// A single script-side reference to a message slot.
@@ -27,6 +31,19 @@ pub const CROSS_ARCHIVE_COMMANDS: &[&str] = &[
     "MessageAllFromArchive",
     "MsgBoxExtern",
 ];
+
+/// Commands that add a menu entry whose second argument is also a text, shown while
+/// the entry is selected.
+const HOVER_TEXT_COMMANDS: &[&str] = &[
+    "AddListMenuEntry",
+    "AddListOption",
+    "ScrCmd_070",
+    "MenuItemAdd",
+    "CreateMultiTouchBox",
+];
+
+/// The number the games read as "no text" in the second argument of a menu entry.
+const NO_HOVER_TEXT: u16 = 0xff;
 
 /// Parse one script and collect all message references.
 pub fn collect_message_refs(
@@ -59,7 +76,9 @@ pub fn collect_message_refs(
 /// Find every command argument that points to a message in a text archive.
 ///
 /// Returns the command name, the argument, and its `(archive_id, msg_index)`.
-/// Inline strings and IDs that cannot be resolved are left out.
+/// Texts of a `Menu(...)` builder come with the command that shows them. Inline
+/// strings and IDs that cannot be resolved are left out. May load text archives
+/// from disk into `workspace`.
 pub fn resolve_message_args<'a>(
     items: &'a [Statement],
     workspace: &uxie::Workspace,
@@ -68,30 +87,40 @@ pub fn resolve_message_args<'a>(
     constants: Option<&ConstantDb>,
 ) -> Vec<(&'a str, &'a Expression, (u16, u16))> {
     let mut found = Vec::new();
-    walk_commands(items, &mut |stmt| {
-        let StatementKind::ScriptCommand { command, args } = &stmt.node else {
-            return;
-        };
-        if !db.commands.contains_key(command.as_str()) {
-            return;
-        }
+    let mut add = |command: &'a str, args: &'a [Expression]| {
         for (arg_index, arg) in args.iter().enumerate() {
-            if !is_text_slot(command, arg_index, Some(db)) {
-                continue;
-            }
             if let Some(pair) = resolve_message_pair(
-                arg,
                 command,
                 args,
+                arg_index,
                 items,
-                arg.span.start,
                 workspace,
+                Some(db),
                 script_name,
                 constants,
             ) {
-                found.push((command.as_str(), arg, pair));
+                found.push((command, arg, pair));
             }
         }
+    };
+    walk_commands(items, &mut |stmt| match &stmt.node {
+        StatementKind::ScriptCommand { command, args } if db.get_command(command).is_ok() => {
+            add(command, args);
+        }
+        StatementKind::MenuBuilder {
+            entries, config, ..
+        } => {
+            if let Some(prompt) = &config.prompt {
+                add("Message", std::slice::from_ref(prompt));
+            }
+            for text in entries
+                .iter()
+                .flat_map(|e| iter::once(&e.label).chain(&e.hover))
+            {
+                add("AddMenuEntryImm", std::slice::from_ref(text));
+            }
+        }
+        _ => {}
     });
     found
 }
@@ -104,6 +133,9 @@ pub fn is_text_slot(command: &str, arg_index: usize, db: Option<&DatabaseV2>) ->
     if command == "MsgBoxExtern" {
         return arg_index == 1;
     }
+    if arg_index == 1 && HOVER_TEXT_COMMANDS.contains(&command) {
+        return true;
+    }
     // Menu entries start with their text, but the databases don't mark all of them.
     // Any game works here: only the archive ID differs between them.
     if arg_index == 0
@@ -112,7 +144,7 @@ pub fn is_text_slot(command: &str, arg_index: usize, db: Option<&DatabaseV2>) ->
         return true;
     }
     if let Some(db) = db
-        && let Some(cmd) = db.commands.get(command)
+        && let Ok(cmd) = db.get_command(command)
         && let Some(param) = cmd.params.get(arg_index)
     {
         return param.name == "text_slot" || param.param_type == ParamType::MsgId;
@@ -120,37 +152,55 @@ pub fn is_text_slot(command: &str, arg_index: usize, db: Option<&DatabaseV2>) ->
     false
 }
 
-/// Resolve `(archive_id, msg_index)` for one message-slot argument.
+/// Resolve the message that `args[arg_index]` of `command` shows.
+///
+/// Returns its `(archive_id, msg_index)`, or `None` if the argument is not a message
+/// ID or cannot be resolved. May load a text archive from disk into `workspace`.
 #[allow(clippy::too_many_arguments)] // mirrors call-site context (command, args, scope, workspace).
 pub fn resolve_message_pair(
-    arg: &Expression,
     command: &str,
     args: &[Expression],
+    arg_index: usize,
     all_items: &[Statement],
-    offset: usize,
     workspace: &uxie::Workspace,
+    db: Option<&DatabaseV2>,
     script_file_name: Option<&str>,
     constants: Option<&ConstantDb>,
 ) -> Option<(u16, u16)> {
-    if let ExpressionKind::Identifier(id) = &arg.node
-        && let Some(pair) = workspace.resolve_message_id(id)
-    {
-        return Some(pair);
+    if !is_text_slot(command, arg_index, db) {
+        return None;
     }
-    let msg_index = resolve_message_index(arg, workspace, constants)?;
+    let arg = args.get(arg_index)?;
     let archive_id = resolve_archive_id(
         command,
         args,
         all_items,
-        offset,
+        arg.span.start,
         workspace,
         script_file_name,
-        constants,
-    )?;
-    Some((archive_id, msg_index))
+    );
+    if let ExpressionKind::Identifier(id) = &arg.node {
+        // The workspace only knows the names in loaded archives. Constants also have
+        // them, but with the numbers from the last build.
+        if let Some(archive_id) = archive_id {
+            let _ = workspace.ensure_archive_loaded(archive_id);
+        }
+        if let Some(pair) = workspace.resolve_message_id(id) {
+            return Some(pair);
+        }
+    }
+    let msg_index = resolve_message_index(arg, all_items, workspace, constants)?;
+    if msg_index == NO_HOVER_TEXT && arg_index == 1 && HOVER_TEXT_COMMANDS.contains(&command) {
+        return None;
+    }
+    // From 0x4000 on, numbers are variables that hold the message ID.
+    (msg_index < 0x4000).then_some((archive_id?, msg_index))
 }
 
-/// Find the command/arg under a byte offset.
+/// Find the command and argument under a byte offset.
+///
+/// Returns the command name, its arguments and the argument's index. For a text in a
+/// `Menu(...)` builder, returns the command that shows it with only that text.
 pub fn find_command_at_offset(
     items: &[Statement],
     offset: usize,
@@ -162,6 +212,21 @@ pub fn find_command_at_offset(
         if let StatementKind::ScriptCommand { command, args } = &item.node {
             let arg_index = args.iter().position(|arg| arg.span.contains(&offset))?;
             return Some((command.as_str(), args.as_slice(), arg_index));
+        }
+        if let StatementKind::MenuBuilder {
+            entries, config, ..
+        } = &item.node
+        {
+            if let Some(prompt) = &config.prompt
+                && prompt.span.contains(&offset)
+            {
+                return Some(("Message", std::slice::from_ref(prompt), 0));
+            }
+            let text = entries
+                .iter()
+                .flat_map(|e| iter::once(&e.label).chain(&e.hover))
+                .find(|text| text.span.contains(&offset))?;
+            return Some(("AddMenuEntryImm", std::slice::from_ref(text), 0));
         }
         let body = match &item.node {
             StatementKind::Function { body, .. }
@@ -197,13 +262,16 @@ pub fn find_command_at_offset(
     None
 }
 
-/// Walk every script command statement in depth-first order.
+/// Walk every script command and `Menu(...)` builder in depth-first order.
 pub fn walk_commands<'a, F>(items: &'a [Statement], f: &mut F)
 where
     F: FnMut(&'a Statement),
 {
     for item in items {
-        if matches!(&item.node, StatementKind::ScriptCommand { .. }) {
+        if matches!(
+            &item.node,
+            StatementKind::ScriptCommand { .. } | StatementKind::MenuBuilder { .. }
+        ) {
             f(item);
         }
         let body = match &item.node {
@@ -235,8 +303,8 @@ where
 /// Resolve archive id for a command argument position.
 ///
 /// `offset` is where the argument starts in the source. Menu entries use the archive
-/// of the last menu started before it in `all_items`, or the script's own if there is
-/// none.
+/// of the `Menu(...)` builder around them or the last menu started before them in
+/// `all_items`, or the script's own if there is none.
 /// Returns `None` if the archive cannot be determined.
 pub fn resolve_archive_id(
     command: &str,
@@ -245,7 +313,6 @@ pub fn resolve_archive_id(
     offset: usize,
     workspace: &uxie::Workspace,
     script_file_name: Option<&str>,
-    constants: Option<&ConstantDb>,
 ) -> Option<u16> {
     if CROSS_ARCHIVE_COMMANDS.contains(&command) {
         return resolve_archive_from_first_arg(args, all_items, offset, workspace);
@@ -255,20 +322,20 @@ pub fn resolve_archive_id(
         // the first one belong to a menu started in a block further down, which the games
         // only do with the script's own texts.
         let mut uses_script_texts = true;
-        walk_commands(all_items, &mut |stmt| {
-            if stmt.span.start < offset
-                && let StatementKind::ScriptCommand { command, .. } = &stmt.node
-                && let Some(value) = uxie::Workspace::menu_uses_script_texts(command)
-            {
-                uses_script_texts = value;
+        walk_commands(all_items, &mut |stmt| match &stmt.node {
+            StatementKind::ScriptCommand { command, .. } if stmt.span.start < offset => {
+                if let Some(value) = uxie::Workspace::menu_uses_script_texts(command) {
+                    uses_script_texts = value;
+                }
             }
+            StatementKind::MenuBuilder { is_global, .. } if stmt.span.contains(&offset) => {
+                uses_script_texts = !is_global;
+            }
+            _ => {}
         });
         if !uses_script_texts {
             return Some(id);
         }
-    }
-    if let Some(stem) = constants.and_then(|c| c.text_bank_stem()) {
-        return workspace.text_archive_id(stem);
     }
     workspace.text_archive_for_script_file(script_file_name?)
 }
@@ -372,9 +439,11 @@ pub fn resolve_explicit_u16(expr: &Expression) -> Option<u16> {
 /// Resolve a message argument to its index within its text archive.
 ///
 /// Names are looked up in `workspace` first, then in the script's own `constants`,
-/// which hold the message IDs of an included text bank.
+/// which hold the message IDs of an included text bank, then in the aliases in
+/// `all_items`.
 fn resolve_message_index(
     expr: &Expression,
+    all_items: &[Statement],
     workspace: &uxie::Workspace,
     constants: Option<&ConstantDb>,
 ) -> Option<u16> {
@@ -385,8 +454,10 @@ fn resolve_message_index(
                 Some(idx)
             } else if let Some(value) = workspace.symbols.resolve_constant(id) {
                 value.try_into().ok()
+            } else if let Some(value) = constants.and_then(|constants| constants.get(id)) {
+                value.try_into().ok()
             } else {
-                constants?.get(id)?.try_into().ok()
+                resolve_explicit_u16(&find_alias_in_items(all_items, id)?.0)
             }
         }
         _ => None,

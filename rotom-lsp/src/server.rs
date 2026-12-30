@@ -807,6 +807,9 @@ impl LanguageServer for RotomServer {
             return;
         };
         self.unload_text_archive(&path);
+        if is_message_archive_path(&path) {
+            let _ = self.client.inlay_hint_refresh().await;
+        }
         if Self::should_invalidate_project_state(&path)
             && let Some(project_root) = self.invalidate_project_for_path(&path)
         {
@@ -825,6 +828,7 @@ impl LanguageServer for RotomServer {
 
     async fn did_change_watched_files(&self, params: DidChangeWatchedFilesParams) {
         let mut invalidated_projects = HashSet::new();
+        let mut texts_changed = false;
         for change in params.changes {
             if change.typ == FileChangeType::CREATED
                 || change.typ == FileChangeType::CHANGED
@@ -834,12 +838,16 @@ impl LanguageServer for RotomServer {
                     continue;
                 };
                 self.unload_text_archive(&path);
+                texts_changed |= is_message_archive_path(&path);
                 if Self::should_invalidate_project_state(&path)
                     && let Some(project_root) = self.invalidate_project_for_path(&path)
                 {
                     invalidated_projects.insert(project_root);
                 }
             }
+        }
+        if texts_changed {
+            let _ = self.client.inlay_hint_refresh().await;
         }
         for project_root in &invalidated_projects {
             self.publish_project_diagnostics(project_root);

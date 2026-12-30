@@ -5,6 +5,7 @@ use tower_lsp::lsp_types::{InlayHint, InlayHintKind, InlayHintLabel, Position as
 use rotom::compiler::{ast::StatementKind, sourcemap::SourceMap};
 use rotom::database::DatabaseV2;
 
+use crate::hover::extract_word;
 use crate::message_refs::resolve_message_args;
 use crate::util::parse_source;
 
@@ -68,7 +69,10 @@ pub fn compute_inlay_hints(
         let Some(text) = workspace.read_message(archive_id, msg_index) else {
             continue;
         };
-        let pos = map.byte_to_position(arg.span.end);
+        // Spans include the spaces and comments up to the next token.
+        let id_end = extract_word(source, arg.span.start)
+            .map_or(arg.span.end, |(start, word)| start + word.len());
+        let pos = map.byte_to_position(id_end);
         hints.push(InlayHint {
             position: LspPosition {
                 line: pos.line,
@@ -323,7 +327,8 @@ endwhile\n";
     }
 
     /// Previews must show the text the game shows: menu entries read the archive
-    /// chosen by the command that started the menu, not always the shared one.
+    /// chosen by the command that started the menu, not always the shared one, and
+    /// 255 as their second text means none.
     #[test]
     fn message_ids_get_text_previews() {
         let temp = tempfile::tempdir().unwrap();
@@ -336,7 +341,8 @@ endwhile\n";
             ),
             ("0361.json", r#"["Shared"]"#),
         ] {
-            let messages: Vec<String> = serde_json::from_str(messages).unwrap();
+            let mut messages: Vec<String> = serde_json::from_str(messages).unwrap();
+            messages.resize(256, "Filler".to_string());
             let messages: Vec<_> = messages
                 .iter()
                 .map(|text| serde_json::json!({ "en_US": text }))
@@ -350,15 +356,21 @@ endwhile\n";
         let source = "script Test #1:
     Message 0
     Message 1
-    Message 2
+    Message 2 // comment
     Message 3
-    Message 99
+    Message 999
     Message \"Inline\"
     AddMenuEntryImm 0, 0
     InitLocalTextMenu 1, 1, 0, 1, VAR_RESULT
     AddMenuEntryImm 0, 0
     InitGlobalTextMenu 1, 1, 0, 1, VAR_RESULT
     AddMenuEntryImm 0, 0
+    AddListMenuEntry 0, 0, 0
+    AddListMenuEntry 0, 255, 0
+    Menu(0 -> Test).prompt(2)
+    MenuGlobal((0, 0) -> Test)
+    AddMenuEntryImm GREETING, 0
+alias 0 as GREETING
 ";
         let mut workspace =
             uxie::Workspace::new(temp.path().to_path_buf(), uxie::game::Game::Platinum);
@@ -398,6 +410,14 @@ endwhile\n";
                 (7, 21, "«Short»"),
                 (9, 21, "«Short»"),
                 (11, 21, "«Shared»"),
+                (12, 22, "«Shared»"),
+                (12, 25, "«Shared»"),
+                (13, 22, "«Shared»"),
+                (14, 28, "«Real break»"),
+                (14, 10, "«Short»"),
+                (15, 17, "«Shared»"),
+                (15, 20, "«Shared»"),
+                (16, 28, "«Shared»"),
             ]
         );
     }
