@@ -212,6 +212,10 @@ where
 }
 
 /// Resolve archive id for a command argument position.
+///
+/// `offset` is where the argument starts in the source. Menu entries use the last
+/// menu started before it in `all_items`, or the shared menu texts if there is none.
+/// Returns `None` if the archive cannot be determined.
 pub fn resolve_archive_id(
     command: &str,
     args: &[Expression],
@@ -225,7 +229,23 @@ pub fn resolve_archive_id(
         return resolve_archive_from_first_arg(args, all_items, offset, workspace);
     }
     if let Some(id) = uxie::Workspace::menu_entry_id(command, workspace.family) {
-        return Some(id);
+        // The command that starts a menu decides whether its entries come from
+        // the script's own texts or from the game's shared menu texts.
+        let mut uses_script_texts = false;
+        walk_commands(all_items, &mut |stmt| {
+            if stmt.span.start < offset
+                && let StatementKind::ScriptCommand { command, .. } = &stmt.node
+            {
+                match command.as_str() {
+                    "InitLocalTextMenu" | "MenuInit" => uses_script_texts = true,
+                    "InitGlobalTextMenu" | "MenuInitStdGmm" => uses_script_texts = false,
+                    _ => {}
+                }
+            }
+        });
+        if !uses_script_texts {
+            return Some(id);
+        }
     }
     if let Some(stem) = constants.and_then(|c| c.text_bank_stem()) {
         return workspace.text_archive_id(stem);

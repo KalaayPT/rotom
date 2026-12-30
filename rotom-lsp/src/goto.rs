@@ -26,6 +26,11 @@ pub fn compute_goto_definition(
         character: position.character,
     });
 
+    // Look everything up from the start of the word: spans exclude their end, but
+    // editors report the right half of the last character as the position after it.
+    let word = extract_word(source, byte_offset);
+    let byte_offset = word.as_ref().map_or(byte_offset, |(start, _)| *start);
+
     let ast = parse_source(source)?;
 
     if let Some(project) = project
@@ -46,7 +51,7 @@ pub fn compute_goto_definition(
     let workspace = project.and_then(|project| project.workspace());
     let db = project.map(rotom::ProjectContext::db);
 
-    if let Some(word) = extract_word(source, byte_offset) {
+    if let Some((_, word)) = word {
         if let Some(stmt) = find_definition(&ast.items, &word) {
             return Some(GotoDefinitionResponse::Scalar(byte_span_to_location(
                 uri, &stmt.span, &map,
@@ -297,19 +302,28 @@ mod tests {
         let source = "script Test # 0:\n    MessageFromBank 199, 1\n";
         let line_start = source.find("    MessageFromBank").expect("line start");
         let offset = source.find(", 1").expect("message index") + 2;
-        let position = Position {
-            line: 1,
-            character: (offset - line_start) as u32,
-        };
-
         let script_uri = tower_lsp::lsp_types::Url::from_file_path(root.join("scripts/test.rotom"))
             .expect("script uri");
-        let result =
-            compute_goto_definition(source, position, &script_uri, Some(&project), Some("test"));
-        let Some(tower_lsp::lsp_types::GotoDefinitionResponse::Scalar(location)) = result else {
-            panic!("expected scalar goto location");
-        };
-        assert!(location.uri.as_str().contains("0199.json"));
+
+        // Editors send the position after the digit when its right half is clicked.
+        for offset in [offset, offset + 1] {
+            let position = Position {
+                line: 1,
+                character: (offset - line_start) as u32,
+            };
+            let result = compute_goto_definition(
+                source,
+                position,
+                &script_uri,
+                Some(&project),
+                Some("test"),
+            );
+            let Some(tower_lsp::lsp_types::GotoDefinitionResponse::Scalar(location)) = result
+            else {
+                panic!("expected scalar goto location at offset {offset}");
+            };
+            assert!(location.uri.as_str().contains("0199.json"));
+        }
     }
 
     #[test]

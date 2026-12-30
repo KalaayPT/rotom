@@ -30,7 +30,9 @@ pub fn compute_hover(
         character: position.character,
     });
 
-    let word = extract_word(source, byte_offset)?;
+    // Look everything up from the start of the word: spans exclude their end, but
+    // editors report the right half of the last character as the position after it.
+    let (byte_offset, word) = extract_word(source, byte_offset)?;
 
     // Parse the source once — shared by alias lookup and message text resolution.
     let ast = parse_source(source);
@@ -589,7 +591,10 @@ fn format_param_desc(p: &rotom::database::ParamDef) -> String {
 }
 
 /// Extract the complete identifier word surrounding the given byte offset.
-pub fn extract_word(source: &str, byte_offset: usize) -> Option<String> {
+///
+/// Returns the byte offset where the word starts and the word itself, or `None`
+/// if no word contains or touches `byte_offset`.
+pub fn extract_word(source: &str, byte_offset: usize) -> Option<(usize, String)> {
     let before = &source[..byte_offset.min(source.len())];
 
     // Walk backward to find the start of the current identifier.
@@ -609,7 +614,7 @@ pub fn extract_word(source: &str, byte_offset: usize) -> Option<String> {
     if word.is_empty() {
         None
     } else {
-        Some(word.to_string())
+        Some((start, word.to_string()))
     }
 }
 
@@ -673,13 +678,13 @@ mod tests {
     #[test]
     fn test_extract_word_basic() {
         let source = "    Message 1";
-        assert_eq!(extract_word(source, 8), Some("Message".to_string()));
+        assert_eq!(extract_word(source, 8), Some((4, "Message".to_string())));
     }
 
     #[test]
     fn test_extract_word_with_dot() {
         let source = "Jump .start";
-        assert_eq!(extract_word(source, 8), Some(".start".to_string()));
+        assert_eq!(extract_word(source, 8), Some((5, ".start".to_string())));
     }
 
     #[test]
@@ -837,17 +842,22 @@ mod tests {
         for (index, (_, expected)) in cases.iter().enumerate() {
             let source = format!("script Test #1:\n    MessageFromBank 199, {index}\n");
             let offset = source.rfind(&index.to_string()).unwrap();
-            let position = SourceMap::new(&source).byte_to_position(offset);
-            let hover = compute_hover(
-                &source,
-                LspPosition {
-                    line: position.line,
-                    character: position.character,
-                },
-                Some(&project),
-                None,
-            )
-            .expect("expected message hover");
+            // Editors send the position after the number when the right half of its
+            // last digit is hovered.
+            let [hover, end_hover] = [offset, offset + index.to_string().len()].map(|offset| {
+                let position = SourceMap::new(&source).byte_to_position(offset);
+                compute_hover(
+                    &source,
+                    LspPosition {
+                        line: position.line,
+                        character: position.character,
+                    },
+                    Some(&project),
+                    None,
+                )
+                .expect("expected message hover")
+            });
+            assert_eq!(hover, end_hover, "message case {index}");
             let fence = if expected.contains("```") {
                 "````"
             } else {
@@ -860,6 +870,51 @@ mod tests {
                 ),
                 "message case {index}",
             );
+        }
+    }
+
+    /// Menu entries must show the text the game shows, from the archive chosen by
+    /// the command that started the menu.
+    #[test]
+    fn compute_hover_reads_menu_entries_from_the_menus_archive() {
+        let temp = tempfile::tempdir().unwrap();
+        let archives = temp.path().join("expanded/textArchives");
+        std::fs::create_dir_all(&archives).unwrap();
+        for (name, text) in [("0010.json", "Script text"), ("0361.json", "Shared text")] {
+            std::fs::write(
+                archives.join(name),
+                serde_json::json!({ "messages": [{ "en_US": text }] }).to_string(),
+            )
+            .unwrap();
+        }
+        let mut workspace =
+            uxie::Workspace::new(temp.path().to_path_buf(), uxie::game::Game::Platinum);
+        workspace.global_script_table = uxie::script_file::GlobalScriptTable::from_entries(vec![
+            uxie::script_file::GlobalScriptEntry::new(2000, 10, 10, "Test"),
+        ]);
+        let project = test_project(workspace, ConstantDb::new());
+        let source = "script Test #1:
+    AddMenuEntryImm 0, 0
+    InitLocalTextMenu 1, 1, 0, 1, VAR_RESULT
+    AddMenuEntryImm 0, 0
+    InitGlobalTextMenu 1, 1, 0, 1, VAR_RESULT
+    AddMenuEntryImm 0, 0
+";
+
+        for (line, expected) in [(1, "Shared text"), (3, "Script text"), (5, "Shared text")] {
+            let hover = compute_hover(
+                source,
+                LspPosition {
+                    line,
+                    character: 20,
+                },
+                Some(&project),
+                Some(&temp.path().join("expanded/scripts/0010.rotom")),
+            )
+            .expect("expected menu entry hover");
+
+            let markdown = hover_markdown(hover);
+            assert!(markdown.contains(expected), "line {line}: {markdown}");
         }
     }
 
